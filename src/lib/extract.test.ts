@@ -54,3 +54,12 @@ describe("cleanLocal / validLocal", () => {
     expect(validLocal("2026-13-40")).toBe(false);
   });
 });
+
+import { cleanTitle } from "@/jobs/brief";
+describe("cleanTitle", () => {
+  it("strips emojis and links", () => {
+    expect(cleanTitle("💰 PANW RSU Vest — 40 Shares")).toBe("PANW RSU Vest — 40 Shares");
+    expect(cleanTitle("📊 CIO Daily Portfolio Briefing — IBKR | https://www.interactivebrokers.com")).toBe("CIO Daily Portfolio Briefing — IBKR");
+    expect(cleanTitle("Frederik: ✈ MEX→CLT • AA 1944")).toBe("Frederik: MEX→CLT • AA 1944");
+  });
+});

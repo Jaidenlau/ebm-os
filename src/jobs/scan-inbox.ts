@@ -23,6 +23,7 @@ export async function scanInbox(opts: ScanOptions = {}) {
   const report: { email: string; subject: string; items: number; dropped: number; skipped?: string }[] = [];
 
   for (const conn of await listConnections("google")) {
+    if (!isScannedMailbox(conn.label)) continue; // e.g. the brief sender account is never read
     const ids = opts.onlyMessageId
       ? [opts.onlyMessageId]
       : await google.listMessageIds(conn.id, opts.query ?? "newer_than:14d -category:promotions -category:social", opts.max ?? 40);
@@ -120,6 +121,13 @@ export async function scanInbox(opts: ScanOptions = {}) {
     }
   }
   return report;
+}
+
+// Only the principal's mailboxes are read. SCAN_MAILBOXES is a comma list of addresses; default is any non-autoploy address.
+export function isScannedMailbox(address: string): boolean {
+  const list = (process.env.SCAN_MAILBOXES ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+  if (list.length) return list.includes(address.toLowerCase());
+  return !address.toLowerCase().endsWith("@autoploy.us");
 }
 
 const DATE_HINT = /\b(\d{1,2}[:.]\d{2}|\d{1,2}\s*(am|pm)|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|monday|tuesday|wednesday|thursday|friday|saturday|sunday|schedule|timetable|itinerary|deadline|flight|hotel|check-in|test day|practice|qualifying|race)\b/i;

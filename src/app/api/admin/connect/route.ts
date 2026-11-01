@@ -42,6 +42,13 @@ export async function POST(req: Request) {
       await markOk("hhdm");
       return Response.json({ ok: true, connected: accs.map((a) => a.name) });
     }
+    if (body.provider === "purge") {
+      const id = (body as { connection?: string }).connection ?? "";
+      const db = await getDb();
+      const a = await db.delete(schema.scheduleItems).where(eq(schema.scheduleItems.connectionId, id)).returning({ id: schema.scheduleItems.id });
+      const b = await db.delete(schema.emails).where(eq(schema.emails.connectionId, id)).returning({ id: schema.emails.id });
+      return Response.json({ ok: true, removedItems: a.length, removedEmails: b.length });
+    }
     return Response.json({ error: "unknown provider" }, { status: 400 });
   } catch (e) {
     return Response.json({ error: (e as Error).message }, { status: 500 });

@@ -2,7 +2,7 @@ import { env } from "@/lib/env";
 import { listConnections } from "@/connectors/vault";
 import * as google from "@/connectors/google";
 import * as xero from "@/connectors/xero";
-import { pendingItems } from "./scan-inbox";
+import { pendingItems, isScannedMailbox } from "./scan-inbox";
 import { toInstant } from "@/lib/extract";
 import { log } from "@/lib/activity";
 
@@ -34,7 +34,7 @@ export async function buildBrief(now = new Date()): Promise<Brief> {
 
   // Calendar: primary calendar of the principal's mailbox.
   let events: BriefEvent[] = [];
-  const earl = (await listConnections("google")).find((c) => !c.label.includes("autoploy"));
+  const earl = (await listConnections("google")).find((c) => isScannedMailbox(c.label));
   if (earl) {
     try {
       const token = await google.accessToken(earl.id);
@@ -104,46 +104,60 @@ const money = (n: number, c: string) => `${c} ${n.toLocaleString("en-GB", { maxi
 
 function evLine(e: BriefEvent, zone: string) {
   const when = e.allDay ? "All day" : `${tfmt(e.start, zone)}${e.end ? "–" + tfmt(e.end, zone) : ""}`;
-  return `${when}  ${e.title}${e.location ? ` (${e.location})` : ""}`;
+  return `${when}  ${cleanTitle(e.title)}`;
 }
 
 export function briefText(b: Brief): string {
+  const L = briefLines(b);
+  return [`EBM brief, ${dfmt(b.date, env.timezone)}`, "", `Today: ${L.today}`, "", `Tomorrow: ${L.tomorrow}`, "", L.confirm, "", `Bills. ${L.bills.join(" ")}`, ...(L.problems.length ? ["", `Problems: ${L.problems.join(" ")}`] : []), "", "Open EBM OS: " + (process.env.APP_URL ?? "https://web-production-d80c0.up.railway.app")].join("\n");
+}
+
+// Plain title: no emojis, no URLs, no decorative symbols.
+export function cleanTitle(t: string): string {
+  return t
+    .replace(/https?:\/\/\S+/g, "")
+    .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}\u{200B}-\u{200D}]/gu, "")
+    .replace(/\s*[|•·]\s*$/g, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+const shortDate = (d: Date, zone: string) => new Intl.DateTimeFormat("en-GB", { timeZone: zone, weekday: "short", day: "numeric", month: "short" }).format(d);
+
+// Sentences, not tables. Reads like a note someone typed.
+export function briefLines(b: Brief): { today: string; tomorrow: string; confirm: string; bills: string[]; problems: string[] } {
   const z = env.timezone;
-  const L: string[] = [`EBM brief, ${dfmt(b.date, z)}`, ""];
-  L.push("TODAY");
-  L.push(...(b.today.length ? b.today.map((e) => "  " + evLine(e, z)) : ["  Nothing in the calendar"]));
-  L.push("", "TOMORROW");
-  L.push(...(b.tomorrow.length ? b.tomorrow.map((e) => "  " + evLine(e, z)) : ["  Nothing in the calendar"]));
-  L.push("", `TO CONFIRM (${b.pending.count})`);
-  L.push(...(b.pending.count ? b.pending.top.map((p) => `  ${dfmt(p.start, p.timezone)} ${p.title}`) : ["  Nothing waiting"]));
-  if (b.pending.count > 5) L.push(`  and ${b.pending.count - 5} more`);
-  L.push("", "BILLS DUE THIS WEEK");
-  for (const c of b.bills) {
-    L.push(`  ${c.company}: ${c.dueThisWeek} due, ${money(c.total, c.currency)}${c.overdue ? `. Overdue: ${c.overdue}, ${money(c.overdueTotal, c.currency)}` : ""}`);
-    for (const i of c.items) L.push(`    ${i.due}  ${i.who}  ${money(i.amount, c.currency)}`);
-  }
-  if (b.problems.length) L.push("", "PROBLEMS", ...b.problems.map((p) => "  " + p));
-  L.push("", "Open EBM OS: " + (process.env.APP_URL ?? "https://web-production-d80c0.up.railway.app"));
-  return L.join("\n");
+  const ev = (e: BriefEvent) => (e.allDay ? `${cleanTitle(e.title)} (all day)` : `${cleanTitle(e.title)} at ${tfmt(e.start, z)}`);
+  const join = (xs: string[]) => (xs.length <= 1 ? xs.join("") : xs.slice(0, -1).join(", ") + " and " + xs[xs.length - 1]);
+  const today = b.today.length ? join(b.today.map(ev)) + "." : "Nothing in the calendar.";
+  const tomorrow = b.tomorrow.length ? join(b.tomorrow.map(ev)) + "." : "Nothing in the calendar.";
+  const confirm = b.pending.count === 0 ? "Nothing waiting for you to confirm." : b.pending.count === 1 ? `1 date is waiting for you to confirm: ${b.pending.top[0].title}.` : `${b.pending.count} dates are waiting for you to confirm, starting with ${b.pending.top[0].title} on ${shortDate(b.pending.top[0].start, b.pending.top[0].timezone)}.`;
+  const bills = b.bills.map((c) => {
+    const parts: string[] = [];
+    if (c.dueThisWeek) {
+      const big = c.items[0];
+      parts.push(`${c.dueThisWeek} bill${c.dueThisWeek > 1 ? "s" : ""} due this week, ${money(c.total, c.currency)}${big ? `, the biggest ${big.who} ${money(big.amount, c.currency)} on ${shortDate(new Date(big.due), z)}` : ""}`);
+    } else parts.push("nothing due this week");
+    if (c.overdue) parts.push(`${c.overdue} overdue, ${money(c.overdueTotal, c.currency)}`);
+    return `${c.company}: ${parts.join(". ")}.`;
+  });
+  return { today, tomorrow, confirm, bills, problems: b.problems };
 }
 
 export function briefHtml(b: Brief): string {
   const z = env.timezone;
+  const L = briefLines(b);
   const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
-  const sec = (title: string, rows: string[]) =>
-    `<h3 style="margin:18px 0 6px;font-size:13px;letter-spacing:.06em;color:#FF741F">${title}</h3>` +
-    (rows.length ? rows.map((r) => `<div style="padding:4px 0;border-bottom:1px solid #eee">${r}</div>`).join("") : `<div style="color:#999">Nothing</div>`);
-  const ev = (e: BriefEvent) =>
-    `<span style="color:#666;display:inline-block;width:92px">${e.allDay ? "All day" : tfmt(e.start, z) + (e.end ? "–" + tfmt(e.end, z) : "")}</span> ${esc(e.title)}${e.location ? ` <span style="color:#999">${esc(e.location)}</span>` : ""}`;
   const url = process.env.APP_URL ?? "https://web-production-d80c0.up.railway.app";
-  return `<div style="font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;max-width:560px;margin:0 auto;padding:20px;color:#1c1c1e;font-size:15px;line-height:1.45">
-<div style="font-size:18px;font-weight:600">${dfmt(b.date, z)}</div>
-${sec("TODAY", b.today.map(ev))}
-${sec("TOMORROW", b.tomorrow.map(ev))}
-${sec(`TO CONFIRM (${b.pending.count})`, b.pending.top.map((p) => `${esc(p.title)} <span style="color:#999">${dfmt(p.start, p.timezone)}</span>`).concat(b.pending.count > 5 ? [`<a href="${url}" style="color:#FF741F">and ${b.pending.count - 5} more</a>`] : []))}
-${sec("BILLS DUE THIS WEEK", b.bills.map((c) => `<b>${esc(c.company)}</b>: ${c.dueThisWeek} due, ${money(c.total, c.currency)}${c.overdue ? ` <span style="color:#c00">· overdue ${c.overdue}, ${money(c.overdueTotal, c.currency)}</span>` : ""}` + c.items.map((i) => `<div style="color:#666;padding-left:12px">${i.due} ${esc(i.who)} ${money(i.amount, c.currency)}</div>`).join("")))}
-${b.problems.length ? sec("PROBLEMS", b.problems.map(esc)) : ""}
-<p style="margin-top:24px"><a href="${url}" style="background:#1c1c1e;color:#fff;padding:10px 16px;border-radius:8px;text-decoration:none">Open EBM OS</a></p>
+  const p = (label: string, text: string) => `<p style="margin:0 0 18px"><b>${label}</b><br>${esc(text)}</p>`;
+  return `<div style="font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px 20px;color:#1c1c1e;font-size:19px;line-height:1.55">
+<p style="margin:0 0 22px;font-size:22px;font-weight:700">${dfmt(b.date, z)}</p>
+${p("Today", L.today)}
+${p("Tomorrow", L.tomorrow)}
+${p("To confirm", L.confirm)}
+${p("Bills", L.bills.join(" "))}
+${L.problems.length ? p("Problems", L.problems.join(" ")) : ""}
+<p style="margin-top:28px"><a href="${url}" style="display:inline-block;background:#1c1c1e;color:#fff;padding:14px 22px;border-radius:10px;text-decoration:none;font-size:18px;font-weight:600">Open EBM OS</a></p>
 </div>`;
 }
 
