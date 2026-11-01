@@ -126,6 +126,11 @@ export async function POST(req: Request) {
         const rows = await db.select().from(schema.invoices).orderBy(schema.invoices.receivedAt).limit(Number(body.limit ?? 300));
         return Response.json(rows.map((r) => ({ source: r.source, vendor: r.vendor, amount: r.amount, currency: r.currency, usd: r.usdApprox && Math.round(r.usdApprox), due: r.dueDate, billTo: r.billTo, entity: r.entity, kind: r.kind, verified: r.verified, status: r.status, alerted: !!r.alertedAt, received: r.receivedAt, quote: r.quote?.slice(0, 60) })));
       }
+      case "requeue-failed": {
+        // Give emails that failed 3 times a fresh set of tries (e.g. after fixing whatever broke them).
+        const r = await db.update(schema.emails).set({ status: "retry", attempts: 0 }).where(eq(schema.emails.status, "failed")).returning({ id: schema.emails.id });
+        return Response.json({ ok: true, requeued: r.length });
+      }
       case "failed-emails": {
         const rows = await db.select().from(schema.emails).where(and(eq(schema.emails.status, String(body.status ?? "failed")))).limit(100);
         return Response.json(rows.map((r) => ({ id: r.id, subject: r.subject, from: r.from, attempts: r.attempts, error: r.error })));
