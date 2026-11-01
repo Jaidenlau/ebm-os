@@ -8,8 +8,13 @@ export async function getSetting<T>(key: string): Promise<T | null> {
   return (row?.value as T) ?? null;
 }
 
+// Setting a key to null (or undefined) removes it; getSetting then returns null.
 export async function setSetting(key: string, value: unknown) {
   const db = await getDb();
+  if (value === null || value === undefined) {
+    await db.delete(schema.settings).where(eq(schema.settings.key, key));
+    return;
+  }
   await db
     .insert(schema.settings)
     .values({ key, value, updatedAt: new Date() })

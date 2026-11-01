@@ -210,7 +210,7 @@ export async function processParsed(conn: Connection, p: ParsedEmail, opts: { dr
     }
 
     const ex = await extractEmail({ subject, from, sentAt, sources });
-    await setSetting("ai:down", null);
+    if (!opts.dryRun) await setSetting("ai:down", null);
     if (ex.truncated) notes.push("Very long email: only the first part was read");
     const kinds: string[] = [];
     let invoices = ex.invoices;
@@ -235,9 +235,11 @@ export async function processParsed(conn: Connection, p: ParsedEmail, opts: { dr
     if (e instanceof GoogleAuthError) throw e;
     const msg = (e as Error).message;
     if (isAiServiceError(msg)) {
-      if (!opts.dryRun) await db.update(schema.emails).set({ attempts: attempts - 1, status: "new", error: msg.slice(0, 300) }).where(eq(schema.emails.id, id));
-      await setSetting("ai:down", { since: new Date().toISOString(), reason: msg.slice(0, 200) });
-      await opsAlert("ai-down", "AI is unavailable: email reading has stopped", `${msg.slice(0, 300)}\n\nNothing is lost: every email waits in the queue and is read as soon as the AI works again.`, true);
+      if (!opts.dryRun) {
+        await db.update(schema.emails).set({ attempts: attempts - 1, status: "new", error: msg.slice(0, 300) }).where(eq(schema.emails.id, id));
+        if (!(await getSetting("ai:down"))) await setSetting("ai:down", { since: new Date().toISOString(), reason: msg.slice(0, 200) });
+        await opsAlert("ai-down", "AI is unavailable: email reading has stopped", `${msg.slice(0, 300)}\n\nNothing is lost: every email waits in the queue and is read as soon as the AI works again.`, true);
+      }
       throw new AiServiceError(msg);
     }
     if (!opts.dryRun) {

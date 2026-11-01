@@ -16,7 +16,8 @@
     "db:migrate": "drizzle-kit migrate",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "brief": "tsx scripts/brief.ts"
+    "brief": "tsx scripts/brief.ts",
+    "test:int": "INTEGRATION=1 DATABASE_URL=${TEST_DATABASE_URL:-postgres://postgres:ebm@localhost:5433/ebm} vitest run"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.3.0",
