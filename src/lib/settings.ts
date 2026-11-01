@@ -22,7 +22,8 @@ export async function setSetting(key: string, value: unknown) {
 }
 
 // Lease lock: only one runner of a job at a time, across processes and deploy overlaps.
-// If a holder dies, the lease simply expires after ttlMs.
+// The holder renews the lease while it works, so ttlMs can be short: if the holder dies (deploy, crash)
+// the job is free again within ttlMs instead of being blocked for the length of a whole run.
 export async function withLease<T>(name: string, ttlMs: number, fn: () => Promise<T>): Promise<{ ran: boolean; result?: T }> {
   const db = await getDb();
   const key = `lock:${name}`;
@@ -35,9 +36,14 @@ export async function withLease<T>(name: string, ttlMs: number, fn: () => Promis
     where (settings.value->>'until')::timestamptz < now()
     returning key`);
   if (!got.rows.length) return { ran: false };
+  const renew = setInterval(() => {
+    const next = new Date(Date.now() + ttlMs).toISOString();
+    db.execute(sql`update settings set value = jsonb_set(value, '{until}', to_jsonb(${next}::text)), updated_at = now() where key = ${key} and value->>'holder' = ${holder}`).catch((e) => console.error(`[lease] ${name}: renew failed`, (e as Error).message));
+  }, Math.max(1_000, Math.floor(ttlMs / 3)));
   try {
     return { ran: true, result: await fn() };
   } finally {
+    clearInterval(renew);
     await db.execute(sql`delete from settings where key = ${key} and value->>'holder' = ${holder}`);
   }
 }

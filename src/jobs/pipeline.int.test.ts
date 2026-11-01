@@ -68,3 +68,23 @@ describe.skipIf(!process.env.INTEGRATION)("document versions", () => {
     expect(await statuses()).toEqual({ "FP1 - Test@x": "new", "Warm up - Test@y": "new" });
   });
 });
+
+import { withLease, getSetting } from "@/lib/settings";
+describe.skipIf(!process.env.INTEGRATION)("lease lock", () => {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  it("one runner at a time, kept alive while working, free as soon as it finishes", async () => {
+    const seen: boolean[] = [];
+    const long = withLease("test-lease", 1_500, async () => {
+      await sleep(3_500); // longer than the ttl: renewal must keep it held
+      return "done";
+    });
+    await sleep(2_000);
+    seen.push((await withLease("test-lease", 1_500, async () => "x")).ran);
+    await sleep(1_000);
+    seen.push((await withLease("test-lease", 1_500, async () => "x")).ran);
+    expect(await long).toEqual({ ran: true, result: "done" });
+    seen.push((await withLease("test-lease", 1_500, async () => "x")).ran);
+    expect(seen).toEqual([false, false, true]);
+    expect(await getSetting("lock:test-lease")).toBeNull();
+  }, 10_000);
+});

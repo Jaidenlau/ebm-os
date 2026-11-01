@@ -92,7 +92,7 @@ export function findDuplicate(it: Pick<Item, "title" | "kind" | "startAt" | "all
 
 export async function syncCalendar(): Promise<{ added: number; duplicates: number; removed: number; failed: number; skipped?: string }> {
   if (!writesEnabled()) return { added: 0, duplicates: 0, removed: 0, failed: 0, skipped: "calendar writes are off here" };
-  const run = await withLease("calendar", 15 * 60_000, syncLocked);
+  const run = await withLease("calendar", 3 * 60_000, syncLocked);
   return run.result ?? { added: 0, duplicates: 0, removed: 0, failed: 0, skipped: "another sync is running" };
 }
 

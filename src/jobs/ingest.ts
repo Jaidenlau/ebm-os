@@ -36,7 +36,7 @@ export function scannedMailboxes(conns: Connection[]): Connection[] {
 }
 
 export async function ingest(opts: { dryRun?: boolean; budgetMs?: number; windowQuery?: string; onlyMessageId?: string } = {}): Promise<IngestReport | null> {
-  const run = await withLease("ingest", 30 * 60_000, async () => {
+  const run = await withLease("ingest", 3 * 60_000, async () => {
     try {
       return await ingestLocked(opts);
     } catch (e) {

@@ -101,7 +101,7 @@ export async function alertPending() {
 // Net 2: new supplier bills in Xero. Production only (it owns the Xero key).
 export async function pollXero() {
   if (!xero.isTokenOwner()) return { skipped: "not the Xero owner" };
-  const run = await withLease("xero", 20 * 60_000, async () => {
+  const run = await withLease("xero", 3 * 60_000, async () => {
     const db = await getDb();
     const tenants = (await getSetting<xero.TenantInfo[]>("xero:tenants")) ?? [];
     if (!tenants.length) await xero.syncTenants();
