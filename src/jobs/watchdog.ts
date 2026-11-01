@@ -11,41 +11,49 @@ import { isTokenOwner } from "@/connectors/xero";
 // or Google access about to expire. The same checks back /api/health/deep, which an outside
 // monitor (GitHub Actions) calls so we hear about it even if this whole server is down.
 
-export type Health = { ok: boolean; problems: string[]; lastScanMinutesAgo: number | null; emailsToday: number; failedToday: number };
+// critical = email is not being read or alerts cannot be sent. Those also fail the outside monitor,
+// because the server may not be able to tell anyone itself.
+export type Health = { ok: boolean; problems: string[]; critical: string[]; lastScanMinutesAgo: number | null; emailsToday: number; failedToday: number };
 
 export async function checkHealth(): Promise<Health> {
   const problems: string[] = [];
+  const critical: string[] = [];
+  const crit = (p: string) => { problems.push(p); critical.push(p); };
   const db = await getDb();
 
-  if (!process.env.SCAN_MAILBOXES) problems.push("No mailbox is set to be scanned (SCAN_MAILBOXES missing)");
+  if (!process.env.SCAN_MAILBOXES) crit("No mailbox is set to be scanned (SCAN_MAILBOXES missing)");
 
   const hb = await getSetting<{ at: string }>("ingest:lastOk");
   const ago = hb ? Math.round((Date.now() - new Date(hb.at).getTime()) / 60_000) : null;
   if (process.env.EBM_SCHEDULER !== "off") {
-    if (ago == null) problems.push("Email has never been scanned");
-    else if (ago > 30) problems.push(`Email has not been scanned for ${ago} minutes`);
+    if (ago == null) crit("Email has never been scanned");
+    else if (ago > 30) crit(`Email has not been scanned for ${ago} minutes`);
   }
 
   const ai = await getSetting<{ since: string; reason: string } | null>("ai:down");
-  if (ai) problems.push(`AI unavailable since ${new Date(ai.since).toUTCString().slice(17, 22)} UTC: ${ai.reason.includes("credit") ? "Anthropic credit has run out, top it up" : ai.reason.slice(0, 80)}`);
+  if (ai) crit(`AI unavailable since ${new Date(ai.since).toUTCString().slice(17, 22)} UTC: ${ai.reason.includes("credit") ? "Anthropic credit has run out, top it up" : ai.reason.slice(0, 80)}`);
 
   const conns = await listConnections();
   const boxes = scannedMailboxes(conns);
-  if (process.env.SCAN_MAILBOXES && !boxes.length) problems.push("The mailbox to scan is not connected");
+  if (process.env.SCAN_MAILBOXES && !boxes.length) crit("The mailbox to scan is not connected");
   for (const c of boxes) {
-    if (c.lastError) problems.push(`Gmail ${c.label}: ${c.lastError}`);
+    if (c.lastError) crit(`Gmail ${c.label}: ${c.lastError}`);
     const exp = c.meta?.expiresAt as string | undefined;
     if (exp) {
       const days = (new Date(exp).getTime() - Date.now()) / 86_400_000;
-      if (days < 2) problems.push(`Google access for ${c.label} ${days < 0 ? "has expired" : `expires ${new Date(exp).toUTCString().slice(0, 16)}`}: it must be reconnected`);
+      if (days < 2) {
+        const p = `Google access for ${c.label} ${days < 0 ? "has expired" : `expires ${new Date(exp).toUTCString().slice(0, 16)}`}: it must be reconnected`;
+        if (days < 0) crit(p);
+        else problems.push(p);
+      }
     }
   }
   const from = process.env.BRIEF_FROM;
-  if (!from) problems.push("No account is set to send alerts (BRIEF_FROM missing)");
+  if (!from) crit("No account is set to send alerts (BRIEF_FROM missing)");
   else if (from.startsWith("google:")) {
     const s = conns.find((c) => c.id === from.toLowerCase());
-    if (!s) problems.push("The account that sends alerts is not connected");
-    else if (s.lastError) problems.push(`Alert sender: ${s.lastError}`);
+    if (!s) crit("The account that sends alerts is not connected");
+    else if (s.lastError) crit(`Alert sender: ${s.lastError}`);
   }
   if (isTokenOwner()) {
     const x = conns.find((c) => c.id === "xero:auth");
@@ -65,7 +73,7 @@ export async function checkHealth(): Promise<Health> {
   const [{ n: calFailed }] = await db.select({ n: sql<number>`count(*)::int` }).from(schema.scheduleItems).where(eq(schema.scheduleItems.status, "failed"));
   if (calFailed) problems.push(`${calFailed} date(s) could not be added to the calendar`);
 
-  return { ok: problems.length === 0, problems, lastScanMinutesAgo: ago, emailsToday, failedToday };
+  return { ok: problems.length === 0, problems, critical, lastScanMinutesAgo: ago, emailsToday, failedToday };
 }
 
 export async function runWatchdog() {

@@ -9,7 +9,9 @@ export async function GET(req: Request) {
   if (key && new URL(req.url).searchParams.get("key") !== key) return new Response("not found", { status: 404 });
   try {
     const h = await checkHealth();
-    return Response.json({ ok: h.ok, problems: h.problems.map((p) => p.replace(/\S+@\S+/g, "(mailbox)")), lastScanMinutesAgo: h.lastScanMinutesAgo }, { status: h.ok ? 200 : 503 });
+    const mask = (p: string) => p.replace(/\S+@\S+/g, "(mailbox)");
+    // 503 only when email is not being read or alerts can't be sent; smaller problems are emailed by the watchdog.
+    return Response.json({ ok: h.ok, critical: h.critical.map(mask), problems: h.problems.map(mask), lastScanMinutesAgo: h.lastScanMinutesAgo }, { status: h.critical.length ? 503 : 200 });
   } catch (e) {
     return Response.json({ ok: false, problems: [`health check crashed: ${(e as Error).message.slice(0, 120)}`] }, { status: 503 });
   }
