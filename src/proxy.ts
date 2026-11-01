@@ -4,7 +4,7 @@ import { NextResponse, type NextRequest } from "next/server";
 // The cookie's signature is checked in the server layout (needs node crypto).
 export function proxy(req: NextRequest) {
   const { pathname } = req.nextUrl;
-  if (pathname.startsWith("/login") || pathname.startsWith("/api/health")) return NextResponse.next();
+  if (pathname.startsWith("/login") || pathname.startsWith("/api/health") || pathname.startsWith("/api/admin")) return NextResponse.next();
   if (!req.cookies.get("ebm_session")?.value) {
     const url = req.nextUrl.clone();
     url.pathname = "/login";
