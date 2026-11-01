@@ -1,9 +1,9 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  /* config options here */
-  cacheComponents: true,
-  partialPrefetching: true,
+  // The dashboard is fully dynamic (per-request data), so keep caching simple.
+  cacheComponents: false,
+  serverExternalPackages: ["@electric-sql/pglite", "pg", "unpdf"],
   turbopack: {
     rules: {
       "*.css": {
