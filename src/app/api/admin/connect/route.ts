@@ -59,6 +59,7 @@ export async function POST(req: Request) {
         const refresh = String(body.refresh ?? "");
         if (!refresh) throw new Error("refresh required");
         await saveConnection({ id: "xero:auth", provider: "xero", label: "Xero login", secret: { refresh_token: refresh } });
+        xero.resetXeroCache();
         const tenants = await xero.syncTenants();
         return Response.json({ ok: true, connected: tenants.map((t) => t.tenantName) });
       }

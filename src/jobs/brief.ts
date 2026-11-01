@@ -79,7 +79,9 @@ export async function buildBrief(now = new Date()): Promise<Brief> {
     (b) => !(b.xeroMatch as { baseline?: boolean } | null)?.baseline, // bills already in Xero before EBM OS started watching are not new
   );
   const notInXero = await db.select().from(schema.invoices).where(eq(schema.invoices.status, "not_in_xero"));
-  const recentMail = await db.select({ notes: schema.emails.notes }).from(schema.emails).where(gte(schema.emails.receivedAt, since));
+  const recentMail = await db.select({ notes: schema.emails.notes, kinds: schema.emails.kinds, subject: schema.emails.subject, from: schema.emails.from }).from(schema.emails).where(gte(schema.emails.receivedAt, since));
+  // Emails that looked like a bill, but neither read found one: worth a human look.
+  const maybeBills = recentMail.filter((m) => m.kinds.includes("possible_invoice")).map((m) => `"${cleanTitle(m.subject).slice(0, 60)}" from ${m.from.replace(/<.*>/, "").trim() || m.from} looked like a bill, but I couldn't find one in it`);
 
   const xeroBills: Brief["xeroBills"] = [];
   if (xero.isTokenOwner()) {
@@ -115,7 +117,7 @@ export async function buildBrief(now = new Date()): Promise<Brief> {
     newBills: bills.sort((a, b) => (b.usdApprox ?? 0) - (a.usdApprox ?? 0)).map((b) => ({ vendor: b.vendor, amount: b.amount, currency: b.currency, dueDate: b.dueDate, entity: b.entity })),
     notInXero: notInXero.map((b) => ({ vendor: b.vendor, amount: b.amount, currency: b.currency })),
     xeroBills,
-    unreadable: [...new Set(recentMail.flatMap((m) => m.notes))].slice(0, 5),
+    unreadable: [...maybeBills, ...new Set(recentMail.flatMap((m) => m.notes))].slice(0, 6),
     problems: [...problems, ...health.problems],
   };
 }

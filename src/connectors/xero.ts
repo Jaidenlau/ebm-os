@@ -1,53 +1,85 @@
 import { env } from "@/lib/env";
 import { readSecret, updateSecret, markOk, markError, saveConnection } from "./vault";
 import { fetchRetry } from "./google";
-import { setSetting } from "@/lib/settings";
+import { setSetting, withLease } from "@/lib/settings";
 
 // Xero refresh tokens rotate on every refresh: the new one must be stored at once, and only ONE
 // place may ever hold and refresh it. That place is production (XERO_TOKEN_OWNER=true).
 // Anywhere else (a laptop, a test run) refuses to touch the token, so two copies can never
 // fight over it and lock Earl out of the Xero connection.
 
-type XeroSecret = { refresh_token: string };
+type XeroSecret = { refresh_token: string; access_token?: string; exp?: number };
 const AUTH_ID = "xero:auth";
-let inflight: Promise<string> | null = null;
-let cached: { token: string; exp: number } | null = null;
+
+// Shared across every bundle in this process (the scheduler and web requests can load separate copies
+// of this module), so there is one cache and one refresh in flight per process.
+const g = globalThis as unknown as { __xeroInflight?: Promise<string> | null; __xeroCached?: { token: string; exp: number } | null };
 
 export class XeroNotOwnerError extends Error {}
+
+// After a reconnect: forget any access token from the previous login.
+export function resetXeroCache() {
+  g.__xeroCached = null;
+}
 
 export function isTokenOwner() {
   return process.env.XERO_TOKEN_OWNER === "true";
 }
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// The access token lives in the vault next to the refresh token, and refreshing happens under a
+// database lock, so two processes (a deploy overlap, a web request and the scheduler) can never
+// refresh at the same time with the same token and leave a dead one behind.
 export async function accessToken(): Promise<string> {
   if (!isTokenOwner()) throw new XeroNotOwnerError("Xero is held by production only (XERO_TOKEN_OWNER is not set here).");
-  if (cached && cached.exp > Date.now() + 60_000) return cached.token;
-  if (inflight) return inflight;
-  inflight = (async () => {
-    const s = await readSecret<XeroSecret>(AUTH_ID);
-    const basic = Buffer.from(`${env.xeroClientId}:${env.xeroClientSecret}`).toString("base64");
-    const res = await fetchRetry(
-      "https://identity.xero.com/connect/token",
-      {
-        method: "POST",
-        headers: { authorization: `Basic ${basic}`, "content-type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: s.refresh_token }),
-      },
-      "Xero token",
-      3,
-    );
-    const body = await res.json();
-    if (!res.ok) {
-      const msg = `${body.error}: ${body.error_description ?? ""}`;
-      await markError(AUTH_ID, msg);
-      throw new Error(`Xero token refresh failed: ${msg}`);
+  const c = g.__xeroCached;
+  if (c && c.exp > Date.now() + 60_000) return c.token;
+  if (g.__xeroInflight) return g.__xeroInflight;
+  g.__xeroInflight = (async () => {
+    for (let i = 0; i < 40; i++) {
+      const stored = await readSecret<XeroSecret>(AUTH_ID);
+      if (stored.access_token && (stored.exp ?? 0) > Date.now() + 60_000) {
+        g.__xeroCached = { token: stored.access_token, exp: stored.exp! };
+        return stored.access_token;
+      }
+      const run = await withLease("xero-token", 60_000, async () => {
+        const s = await readSecret<XeroSecret>(AUTH_ID); // re-read: another process may have just refreshed
+        if (s.access_token && (s.exp ?? 0) > Date.now() + 60_000) return s.access_token;
+        return refresh(s.refresh_token);
+      });
+      if (run.ran) return run.result!;
+      await sleep(1_000); // another process is refreshing: wait for its token
     }
-    await updateSecret(AUTH_ID, { refresh_token: body.refresh_token });
-    cached = { token: body.access_token, exp: Date.now() + body.expires_in * 1000 };
-    await markOk(AUTH_ID);
-    return body.access_token as string;
-  })().finally(() => (inflight = null));
-  return inflight;
+    throw new Error("Xero token: another process held the refresh lock for over 40 seconds");
+  })().finally(() => (g.__xeroInflight = null));
+  return g.__xeroInflight;
+}
+
+async function refresh(refreshToken: string): Promise<string> {
+  const basic = Buffer.from(`${env.xeroClientId}:${env.xeroClientSecret}`).toString("base64");
+  const res = await fetchRetry(
+    "https://identity.xero.com/connect/token",
+    {
+      method: "POST",
+      headers: { authorization: `Basic ${basic}`, "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: refreshToken }),
+    },
+    "Xero token",
+    3,
+  );
+  const body = await res.json();
+  if (!res.ok) {
+    const msg = `${body.error}: ${body.error_description ?? ""}`;
+    await markError(AUTH_ID, msg);
+    throw new Error(`Xero token refresh failed: ${msg}`);
+  }
+  const exp = Date.now() + body.expires_in * 1000;
+  // Store the new refresh token at once: the old one is now spent.
+  await updateSecret(AUTH_ID, { refresh_token: body.refresh_token, access_token: body.access_token, exp });
+  g.__xeroCached = { token: body.access_token, exp };
+  await markOk(AUTH_ID);
+  return body.access_token as string;
 }
 
 export async function connectWithCode(code: string, redirectUri = "http://localhost") {
@@ -60,8 +92,9 @@ export async function connectWithCode(code: string, redirectUri = "http://localh
   });
   const body = await res.json();
   if (!res.ok) throw new Error(`${body.error}: ${body.error_description ?? ""}`);
-  await saveConnection({ id: AUTH_ID, provider: "xero", label: "Xero login", secret: { refresh_token: body.refresh_token } });
-  cached = { token: body.access_token, exp: Date.now() + body.expires_in * 1000 };
+  const exp = Date.now() + body.expires_in * 1000;
+  await saveConnection({ id: AUTH_ID, provider: "xero", label: "Xero login", secret: { refresh_token: body.refresh_token, access_token: body.access_token, exp } });
+  g.__xeroCached = { token: body.access_token, exp };
   return syncTenants();
 }
 

@@ -32,6 +32,12 @@ export function kindOf(name: string, mime: string): string {
   if (["csv", "txt", "tsv"].includes(e) || mime === "text/plain" || mime === "text/csv") return "text";
   if (e === "eml" || mime === "message/rfc822") return "eml";
   if (["xls", "doc", "ppt", "pages", "numbers", "key", "odt", "ods", "rtf"].includes(e)) return "office-old";
+  if (["html", "htm"].includes(e) || mime === "text/html") return "html";
+  if (e === "xml" || mime === "application/xml" || mime === "text/xml") return "xml";
+  if (e === "p7m" || mime === "application/pkcs7-mime") return "p7m"; // signed e-invoice (Italy's FatturaPA)
+  if (["heic", "heif", "tif", "tiff", "bmp"].includes(e) || /^image\/(heic|heif|tiff|bmp)$/.test(mime)) return "image-unsupported";
+  if (e === "msg" || mime === "application/vnd.ms-outlook") return "outlook-msg";
+  if (["zip", "rar", "7z"].includes(e) || /zip|x-rar|x-7z/.test(mime)) return "archive";
   return "other";
 }
 
@@ -90,6 +96,16 @@ function pkpassText(buf: Buffer): string {
   return p ? strFromU8(p) : "";
 }
 
+// The real image type from the file's first bytes (a .jpg sent as octet-stream, or "image/jpg").
+export function sniffImage(buf: Buffer): string | null {
+  if (buf.length < 12) return null;
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return "image/png";
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return "image/jpeg";
+  if (buf.subarray(0, 4).toString("latin1") === "GIF8") return "image/gif";
+  if (buf.subarray(0, 4).toString("latin1") === "RIFF" && buf.subarray(8, 12).toString("latin1") === "WEBP") return "image/webp";
+  return null;
+}
+
 // depth guards against emails nested inside emails inside emails
 export async function readAttachment(buf: Buffer, name: string, mime: string, depth = 0): Promise<DocResult> {
   const kind = kindOf(name, mime);
@@ -105,7 +121,7 @@ export async function readAttachment(buf: Buffer, name: string, mime: string, de
       case "image": {
         if (buf.length < MIN_IMAGE) return { docs: [], notes: [] }; // logo or signature
         if (buf.length > MAX_IMAGE) return { docs: [], notes: [`${name}: image too large to read`] };
-        const t = await transcribe(buf, name, "image", mime);
+        const t = await transcribe(buf, name, "image", sniffImage(buf) ?? mime);
         return t ? { docs: [{ name, text: t, transcribed: true }], notes: [] } : { docs: [], notes: [] };
       }
       case "gif":
@@ -135,6 +151,25 @@ export async function readAttachment(buf: Buffer, name: string, mime: string, de
       }
       case "office-old":
         return { docs: [], notes: [`${name}: old Office format, open it manually`] };
+      case "html":
+        return { docs: [{ name, text: htmlToText(buf.toString("utf8")) }], notes: [] };
+      case "xml":
+        return { docs: [{ name, text: buf.toString("utf8") }], notes: [] };
+      case "p7m": {
+        // The signed file wraps a readable XML invoice: take the XML out of the envelope.
+        const raw = buf.toString("latin1");
+        const start = raw.indexOf("<?xml");
+        const endTag = raw.match(/<\/([A-Za-z0-9_:-]*FatturaElettronica)>/);
+        const end = endTag ? raw.indexOf(endTag[0]) + endTag[0].length : -1;
+        if (start >= 0 && end > start) return { docs: [{ name, text: Buffer.from(raw.slice(start, end), "latin1").toString("utf8") }], notes: [] };
+        return { docs: [], notes: [`${name}: signed document I couldn't open, open it manually`] };
+      }
+      case "image-unsupported":
+        return buf.length < MIN_IMAGE ? { docs: [], notes: [] } : { docs: [], notes: [`${name}: photo format I can't read, open it manually`] };
+      case "outlook-msg":
+        return { docs: [], notes: [`${name}: attached Outlook email, open it manually`] };
+      case "archive":
+        return { docs: [], notes: [`${name}: zipped attachment, open it manually`] };
       default:
         return { docs: [], notes: [] }; // videos, zips, etc.
     }

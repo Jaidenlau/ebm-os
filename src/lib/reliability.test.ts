@@ -241,3 +241,30 @@ describe("daylight saving and weekday headings", () => {
     expect(r.item!.confidence).toBeLessThanOrEqual(79);
   });
 });
+
+import { sniffImage, readAttachment } from "./docs";
+import { flatten } from "@/connectors/google";
+describe("attachments and bodies that used to be missed", () => {
+  it("knows the real image type from the bytes", () => {
+    expect(sniffImage(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0]))).toBe("image/jpeg");
+    expect(sniffImage(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]))).toBe("image/png");
+  });
+  it("reads HTML, XML and signed Italian e-invoices; says so for formats it can't read", async () => {
+    expect(kindOf("fattura.xml.p7m", "application/octet-stream")).toBe("p7m");
+    expect(kindOf("IMG_0042.HEIC", "image/heic")).toBe("image-unsupported");
+    const xml = '<?xml version="1.0"?><p:FatturaElettronica><ImportoTotaleDocumento>12500.00</ImportoTotaleDocumento></p:FatturaElettronica>';
+    const p7m = Buffer.concat([Buffer.from([0x30, 0x82, 0x01]), Buffer.from("junk"), Buffer.from(xml), Buffer.from([0x00, 0xa0])]);
+    expect((await readAttachment(p7m, "IT01234_abc.xml.p7m", "application/pkcs7-mime")).docs[0].text).toContain("12500.00");
+    expect((await readAttachment(Buffer.from("<p>Due 3 Dec</p>"), "invoice.html", "text/html")).docs[0].text).toBe("Due 3 Dec");
+    expect((await readAttachment(Buffer.alloc(70_000), "scan.tiff", "image/tiff")).notes[0]).toContain("can't read");
+    expect((await readAttachment(Buffer.from("PK"), "docs.zip", "application/zip")).notes[0]).toContain("zipped");
+  });
+  it("uses the HTML body when the plain-text part is only a stub", () => {
+    const b64 = (s: string) => Buffer.from(s).toString("base64url");
+    const m = { payload: { mimeType: "multipart/alternative", parts: [
+      { mimeType: "text/plain", body: { data: b64("View this email in your browser") } },
+      { mimeType: "text/html", body: { data: b64("<p>Invoice INV-9 for EUR 48,200.00 is due on 15 November 2026. Please pay to the account below. Thank you for your business.</p>") } },
+    ] } } as unknown as Parameters<typeof flatten>[0];
+    expect(flatten(m).text).toContain("EUR 48,200.00");
+  });
+});

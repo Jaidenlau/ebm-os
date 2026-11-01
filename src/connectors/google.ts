@@ -196,7 +196,11 @@ export function flatten(m: GmailMessage) {
     p.parts?.forEach(walk);
   };
   walk(m.payload);
-  if (!text.trim() && html) text = htmlToText(html);
+  // Some emails carry a stub plain-text part ("view this email in your browser") next to the real HTML.
+  if (html) {
+    const fromHtml = htmlToText(html);
+    if (text.trim().length < 300 && fromHtml.length > text.trim().length) text = fromHtml;
+  }
   return { text: text.trim(), attachments };
 }
 
