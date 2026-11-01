@@ -141,8 +141,12 @@ export async function pollXero() {
           status: "in_xero",
           receivedAt: new Date(),
         };
+        // First look at this company: these bills were already there, so they are history, not news.
+        if (firstRun) {
+          (row as Record<string, unknown>).alertedAt = new Date();
+          row.xeroMatch = { ...row.xeroMatch, baseline: true } as typeof row.xeroMatch;
+        }
         // Already seen by email? Then link them and don't alert twice.
-        if (firstRun) (row as Record<string, unknown>).alertedAt = new Date();
         const twin = await findEmailTwin(row.vendor, amount, row.invoiceNumber);
         if (twin) {
           await db.update(schema.invoices).set({ xeroMatch: row.xeroMatch, status: "in_xero", entity: t.name, entityReason: "found in this company's Xero" }).where(eq(schema.invoices.id, twin.id));
