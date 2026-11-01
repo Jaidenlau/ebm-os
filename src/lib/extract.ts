@@ -27,10 +27,11 @@ const OutputSchema = z.object({ items: z.array(ItemSchema), summary: z.string() 
 
 export type Source = { name: string; text: string };
 
-const SYSTEM = `You read emails and attached documents for a motorsport team principal and pull out every dated commitment: race sessions, travel (flights, hotels, transfers), deadlines (entry, homologation, payment, document submission), meetings, and other fixed-time events.
+const SYSTEM = `You read emails and attached documents for ${env.principal}, a racing driver and motorsport team principal, and pull out every dated commitment: race sessions, travel (flights, hotels, transfers), deadlines (entry, homologation, payment, document submission), meetings, and other fixed-time events.
 
 Rules:
 - Only output items that are explicitly written in the sources. Never guess a date or time.
+- Personal items are for ${env.principal} only: a flight, hotel, hire car or transfer booked for another named person is NOT an item. Shared items (session timetables, track schedules, deadlines, meetings, team-wide events) always count.
 - sourceQuote must be copied character-for-character from the source text (one contiguous span, up to 300 chars). It is checked by machine; if it does not match exactly the item is thrown away.
 - Dates: resolve relative dates from the email's sent date. If a year is missing, use the nearest future year.
 - Times: keep them in the timezone the document uses; set timezone to the IANA zone for the circuit or city (e.g. Barcelona -> Europe/Madrid, Suzuka -> Asia/Tokyo, Sepang -> Asia/Kuala_Lumpur, Bathurst -> Australia/Sydney). If the document has no times, make it allDay.
@@ -57,17 +58,22 @@ Sent: ${input.sentAt.toISOString()}
 
 ${corpus}
 
-Return JSON only, matching: {"items":[{title,kind,start,end,allDay,timezone,location,notes,sourceName,sourceQuote,confidence}],"summary":"one line"}`;
+You must call the report_items tool exactly once with every item found (an empty list if none). Do not write prose.`;
 
-  const res = await client.messages.create({
+  const res = await client.messages.stream({
     model: env.aiModel,
-    max_tokens: 8000,
+    max_tokens: 32000,
     system: SYSTEM,
+    tools: [{ name: "report_items", description: "Report every schedule item found.", input_schema: z.toJSONSchema(OutputSchema) as Anthropic.Tool["input_schema"] }],
+    tool_choice: { type: "auto" },
     messages: [{ role: "user", content: user }],
-  });
-  const text = res.content.map((c) => (c.type === "text" ? c.text : "")).join("");
-  const json = text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1);
-  const parsed = OutputSchema.safeParse(JSON.parse(json));
+  }).finalMessage();
+  const call = res.content.find((c) => c.type === "tool_use");
+  if (!call || call.type !== "tool_use") {
+    const prose = res.content.map((c) => (c.type === "text" ? c.text : "")).join("").slice(0, 200);
+    throw new Error(`AI did not call report_items (stop: ${res.stop_reason}) ${prose}`);
+  }
+  const parsed = OutputSchema.safeParse(call.input);
   if (!parsed.success) throw new Error(`AI output did not match schema: ${parsed.error.message.slice(0, 300)}`);
 
   const items: Item[] = [];
@@ -78,13 +84,41 @@ Return JSON only, matching: {"items":[{title,kind,start,end,allDay,timezone,loca
       dropped.push({ title: it.title, reason: "quote not found in source" });
       continue;
     }
-    if (Number.isNaN(Date.parse(it.start))) {
+    it.start = cleanLocal(it.start);
+    it.end = it.end ? cleanLocal(it.end) : null;
+    if (!validLocal(it.start)) {
       dropped.push({ title: it.title, reason: `bad start ${it.start}` });
+      continue;
+    }
+    if (it.end && !validLocal(it.end)) it.end = null;
+    if (!validZone(it.timezone)) it.timezone = env.timezone;
+    if (toInstant(it.start, it.timezone).getTime() < input.sentAt.getTime() - 86_400_000 * 2) {
+      dropped.push({ title: it.title, reason: "already in the past" });
+      continue;
+    }
+    if (it.confidence < MIN_CONFIDENCE) {
+      dropped.push({ title: it.title, reason: `low confidence ${it.confidence}` });
       continue;
     }
     items.push({ ...it, sourceName: src.name });
   }
   return { items, dropped, summary: parsed.data.summary };
+}
+
+export const MIN_CONFIDENCE = 60;
+
+// "2026-11-05T09:00:00+01:00" or "...Z" -> "2026-11-05T09:00" (zone handled separately)
+export function cleanLocal(s: string): string {
+  let t = s.trim().replace(/(\.\d+)?(Z|[+-]\d{2}:?\d{2})$/i, "");
+  t = t.replace(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}):\d{2}$/, "$1");
+  if (/^\d{4}-\d{2}-\d{2}T00:00$/.test(t) === false && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(t)) return t;
+  return t;
+}
+export function validLocal(s: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?$/.test(s) && !Number.isNaN(Date.parse(s));
+}
+export function validZone(z: string): boolean {
+  try { new Intl.DateTimeFormat("en-US", { timeZone: z }); return true; } catch { return false; }
 }
 
 // Whitespace-insensitive, case-insensitive containment check.
@@ -101,7 +135,9 @@ export function fingerprint(it: Pick<Item, "title" | "start" | "kind">): string 
 
 // Convert the AI's local ISO string + zone into a real instant.
 export function toInstant(local: string, zone: string): Date {
+  local = cleanLocal(local);
   if (/^\d{4}-\d{2}-\d{2}$/.test(local)) local += "T00:00";
+  if (!validLocal(local)) throw new Error(`bad local time ${local}`);
   // Find the UTC offset for that zone at that wall-clock time.
   const guess = new Date(local + "Z");
   const fmt = new Intl.DateTimeFormat("en-US", {

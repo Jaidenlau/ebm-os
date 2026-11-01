@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { quoteFound, fingerprint, toInstant } from "./extract";
+import { quoteFound, fingerprint, toInstant, cleanLocal, validLocal } from "./extract";
 import { looksSchedulable } from "@/jobs/scan-inbox";
 import { htmlToText } from "@/connectors/google";
 
@@ -41,5 +41,16 @@ describe("looksSchedulable", () => {
 describe("htmlToText", () => {
   it("keeps line breaks from block tags", () => {
     expect(htmlToText("<p>FP1 09:00</p><p>FP2 14:00</p>")).toBe("FP1 09:00\nFP2 14:00");
+  });
+});
+
+describe("cleanLocal / validLocal", () => {
+  it("strips offsets and seconds", () => {
+    expect(cleanLocal("2026-11-05T09:00:00+01:00")).toBe("2026-11-05T09:00");
+    expect(cleanLocal("2026-11-05T09:00Z")).toBe("2026-11-05T09:00");
+    expect(cleanLocal("2026-11-05")).toBe("2026-11-05");
+    expect(validLocal("2026-11-05T09:00")).toBe(true);
+    expect(validLocal("5 Nov 09:00")).toBe(false);
+    expect(validLocal("2026-13-40")).toBe(false);
   });
 });

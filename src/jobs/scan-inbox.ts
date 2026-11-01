@@ -4,6 +4,7 @@ import { getDb, schema } from "@/db";
 import { listConnections } from "@/connectors/vault";
 import * as google from "@/connectors/google";
 import { pdfText } from "@/lib/pdf";
+import { looksGarbled, transcribePdf } from "@/lib/transcribe";
 import { extractItems, fingerprint, toInstant, type Source } from "@/lib/extract";
 import { log } from "@/lib/activity";
 
@@ -57,7 +58,12 @@ export async function scanInbox(opts: ScanOptions = {}) {
         try {
           const buf = await google.getAttachment(conn.id, id, a.id);
           const { text: t } = await pdfText(buf);
-          sources.push({ name: a.name, text: t });
+          if (looksGarbled(t)) {
+            const read = await transcribePdf(buf, a.name);
+            sources.push({ name: a.name, text: read.length > 20 ? read : `(PDF could not be read: ${a.name})` });
+          } else {
+            sources.push({ name: a.name, text: t });
+          }
         } catch (e) {
           sources.push({ name: a.name, text: `(could not read PDF: ${(e as Error).message})` });
         }
@@ -102,6 +108,7 @@ export async function scanInbox(opts: ScanOptions = {}) {
         report.push({ email: conn.label, subject, items: stored, dropped: dropped.length });
         if (opts.dryRun) {
           console.log(`\n# ${subject}  (${from})`);
+          console.log(`  sources: ${sources.map((s) => `${s.name} ${s.text.length} chars`).join(", ")}`);
           for (const it of items) console.log(`  + [${it.kind}] ${it.title} | ${it.start}${it.end ? " -> " + it.end : ""} ${it.timezone} | ${it.confidence}%\n      from ${it.sourceName}: "${it.sourceQuote.slice(0, 120)}"`);
           for (const d of dropped) console.log(`  - dropped: ${d.title} (${d.reason})`);
         }

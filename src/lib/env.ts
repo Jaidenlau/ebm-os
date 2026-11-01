@@ -55,4 +55,5 @@ export const env = {
 
   // Earl's timezone for the brief and date interpretation.
   timezone: process.env.EBM_TIMEZONE ?? "Asia/Singapore",
+  principal: process.env.EBM_PRINCIPAL ?? "Earl Bamber",
 };

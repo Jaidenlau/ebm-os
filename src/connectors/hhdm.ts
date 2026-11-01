@@ -3,7 +3,7 @@ import { env } from "@/lib/env";
 // HH Data Management. Header `ApiKey`; most endpoints also need `AccountId`.
 // JOTA Cadillac is a customer's account: never read it. Only EBM's own accounts are allowed.
 
-export type HhdmAccount = { id: string; name: string; [k: string]: unknown };
+export type HhdmAccount = { id: string; name: string };
 
 const BLOCKED = /jota/i;
 
@@ -16,8 +16,8 @@ async function h<T>(path: string, accountId?: string): Promise<T> {
 }
 
 export async function accounts(): Promise<HhdmAccount[]> {
-  const all = await h<HhdmAccount[]>("/Accounts/GetAll");
-  return all.filter((a) => !BLOCKED.test(String(a.name)));
+  const all = await h<{ Id: string; Name: string }[]>("/Accounts/GetAll");
+  return all.map((a) => ({ id: a.Id, name: a.Name })).filter((a) => !BLOCKED.test(a.name));
 }
 
 export function assertAllowed(account: HhdmAccount) {
