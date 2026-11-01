@@ -1,116 +1,33 @@
+import { and, eq, gte, inArray } from "drizzle-orm";
 import { env } from "@/lib/env";
+import { getDb, schema } from "@/db";
 import { listConnections } from "@/connectors/vault";
 import * as google from "@/connectors/google";
 import * as xero from "@/connectors/xero";
-import { pendingItems, isScannedMailbox } from "./scan-inbox";
-import { toInstant } from "@/lib/extract";
+import { scannedMailboxes } from "./ingest";
+import { getSetting } from "@/lib/settings";
+import { checkHealth } from "./watchdog";
 import { log } from "@/lib/activity";
 
-// The morning brief: what is on today and tomorrow, what is waiting for a decision,
-// and what money is due this week. Short on purpose.
+// The morning brief. Plain sentences, big type, nothing to click through unless he wants to.
 
-export type BriefEvent = { title: string; start: Date; end: Date | null; allDay: boolean; location?: string };
+export type BriefEvent = { title: string; start: Date; allDay: boolean };
 export type Brief = {
   date: Date;
   today: BriefEvent[];
   tomorrow: BriefEvent[];
-  pending: { count: number; top: { title: string; start: Date; timezone: string }[] };
-  bills: { company: string; currency: string; dueThisWeek: number; total: number; overdue: number; overdueTotal: number; items: { who: string; amount: number; due: string }[] }[];
+  added: { count: number; emails: number; examples: string[] };
+  newBills: { vendor: string; amount: number | null; currency: string | null; dueDate: string | null; entity: string | null }[];
+  notInXero: { vendor: string; amount: number | null; currency: string | null }[];
+  xeroBills: { company: string; currency: string; dueThisWeek: number; total: number; overdue: number; overdueTotal: number; biggest: { who: string; amount: number; due: string } | null }[];
+  unreadable: string[];
   problems: string[];
 };
 
-function dayBounds(d: Date, zone: string) {
-  const fmt = new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" });
-  const ymd = fmt.format(d); // YYYY-MM-DD in Earl's zone
-  const start = toInstant(`${ymd}T00:00`, zone);
-  return { ymd, start, end: new Date(start.getTime() + 86_400_000) };
-}
-
-export async function buildBrief(now = new Date()): Promise<Brief> {
-  const zone = env.timezone;
-  const problems: string[] = [];
-  const t = dayBounds(now, zone);
-  const tm = dayBounds(new Date(t.end.getTime() + 1000), zone);
-
-  // Calendar: primary calendar of the principal's mailbox.
-  let events: BriefEvent[] = [];
-  const earl = (await listConnections("google")).find((c) => isScannedMailbox(c.label));
-  if (earl) {
-    try {
-      const token = await google.accessToken(earl.id);
-      const url = new URL("https://www.googleapis.com/calendar/v3/calendars/primary/events");
-      url.searchParams.set("timeMin", t.start.toISOString());
-      url.searchParams.set("timeMax", tm.end.toISOString());
-      url.searchParams.set("singleEvents", "true");
-      url.searchParams.set("orderBy", "startTime");
-      const r = await fetch(url, { headers: { authorization: `Bearer ${token}` } });
-      const j = (await r.json()) as { items?: { summary?: string; location?: string; start: { dateTime?: string; date?: string }; end: { dateTime?: string; date?: string } }[] };
-      events = (j.items ?? []).map((e) => ({
-        title: e.summary ?? "(no title)",
-        allDay: !e.start.dateTime,
-        start: new Date(e.start.dateTime ?? e.start.date + "T00:00:00Z"),
-        end: e.end.dateTime ? new Date(e.end.dateTime) : null,
-        location: e.location,
-      }));
-    } catch (e) {
-      problems.push(`Calendar: ${(e as Error).message.slice(0, 120)}`);
-    }
-  } else problems.push("No Google account connected");
-
-  const inDay = (ev: BriefEvent, d: { start: Date; end: Date; ymd: string }) =>
-    ev.allDay ? ev.start.toISOString().slice(0, 10) === d.ymd : ev.start >= d.start && ev.start < d.end;
-
-  // Pending confirmations.
-  const pend = await pendingItems();
-
-  // Bills due within 7 days, per company.
-  const bills: Brief["bills"] = [];
-  try {
-    for (const tnt of await xero.listTenants()) {
-      const inv = await xero.invoices(tnt.tenantId, { status: "AUTHORISED", type: "ACCPAY" });
-      const week = new Date(now.getTime() + 7 * 86_400_000);
-      const upcoming = inv.filter((i) => new Date(i.DueDateString) >= t.start && new Date(i.DueDateString) <= week).sort((a, b) => a.DueDateString.localeCompare(b.DueDateString));
-      const late = inv.filter((i) => new Date(i.DueDateString) < t.start);
-      const org = await xero.organisation(tnt.tenantId);
-      bills.push({
-        company: tnt.tenantName,
-        currency: org.BaseCurrency,
-        dueThisWeek: upcoming.length,
-        total: upcoming.reduce((s, i) => s + i.AmountDue, 0),
-        overdue: late.length,
-        overdueTotal: late.reduce((s, i) => s + i.AmountDue, 0),
-        items: upcoming.slice(0, 5).map((i) => ({ who: i.Contact.Name, amount: i.AmountDue, due: i.DueDateString.slice(0, 10) })),
-      });
-    }
-  } catch (e) {
-    problems.push(`Xero: ${(e as Error).message.slice(0, 120)}`);
-  }
-
-  return {
-    date: now,
-    today: events.filter((e) => inDay(e, t)),
-    tomorrow: events.filter((e) => inDay(e, tm)),
-    pending: { count: pend.length, top: pend.slice(0, 5).map((p) => ({ title: p.title, start: p.startAt, timezone: p.timezone })) },
-    bills,
-    problems,
-  };
-}
-
-// ---- rendering ----
-
 const tfmt = (d: Date, zone: string) => new Intl.DateTimeFormat("en-GB", { timeZone: zone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(d);
 const dfmt = (d: Date, zone: string) => new Intl.DateTimeFormat("en-GB", { timeZone: zone, weekday: "long", day: "numeric", month: "long" }).format(d);
-const money = (n: number, c: string) => `${c} ${n.toLocaleString("en-GB", { maximumFractionDigits: 0 })}`;
-
-function evLine(e: BriefEvent, zone: string) {
-  const when = e.allDay ? "All day" : `${tfmt(e.start, zone)}${e.end ? "–" + tfmt(e.end, zone) : ""}`;
-  return `${when}  ${cleanTitle(e.title)}`;
-}
-
-export function briefText(b: Brief): string {
-  const L = briefLines(b);
-  return [`EBM brief, ${dfmt(b.date, env.timezone)}`, "", `Today: ${L.today}`, "", `Tomorrow: ${L.tomorrow}`, "", L.confirm, "", `Bills. ${L.bills.join(" ")}`, ...(L.problems.length ? ["", `Problems: ${L.problems.join(" ")}`] : []), "", "Open EBM OS: " + (process.env.APP_URL ?? "https://web-production-d80c0.up.railway.app")].join("\n");
-}
+const shortYmd = (ymd: string) => new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" }).format(new Date(ymd + "T12:00:00Z"));
+const money = (n: number | null, c: string | null) => (n == null ? "amount unclear" : `${c ?? ""} ${n.toLocaleString("en-GB", { maximumFractionDigits: 0 })}`.trim());
 
 // Plain title: no emojis, no URLs, no decorative symbols.
 export function cleanTitle(t: string): string {
@@ -122,74 +39,133 @@ export function cleanTitle(t: string): string {
     .trim();
 }
 
-const shortDate = (d: Date, zone: string) => new Intl.DateTimeFormat("en-GB", { timeZone: zone, weekday: "short", day: "numeric", month: "short" }).format(d);
+function ymdIn(d: Date, zone: string) {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
+}
 
-// Sentences, not tables. Reads like a note someone typed.
-export function briefLines(b: Brief): { today: string; tomorrow: string; confirm: string; bills: string[]; problems: string[] } {
+export async function buildBrief(now = new Date()): Promise<Brief> {
   const z = env.timezone;
-  const ev = (e: BriefEvent) => (e.allDay ? `${cleanTitle(e.title)} (all day)` : `${cleanTitle(e.title)} at ${tfmt(e.start, z)}`);
-  const join = (xs: string[]) => (xs.length <= 1 ? xs.join("") : xs.slice(0, -1).join(", ") + " and " + xs[xs.length - 1]);
-  const today = b.today.length ? join(b.today.map(ev)) + "." : "Nothing in the calendar.";
-  const tomorrow = b.tomorrow.length ? join(b.tomorrow.map(ev)) + "." : "Nothing in the calendar.";
-  const confirm = b.pending.count === 0 ? "Nothing waiting for you to confirm." : b.pending.count === 1 ? `1 date is waiting for you to confirm: ${b.pending.top[0].title}.` : `${b.pending.count} dates are waiting for you to confirm, starting with ${b.pending.top[0].title} on ${shortDate(b.pending.top[0].start, b.pending.top[0].timezone)}.`;
-  const bills = b.bills.map((c) => {
-    const parts: string[] = [];
-    if (c.dueThisWeek) {
-      const big = c.items[0];
-      parts.push(`${c.dueThisWeek} bill${c.dueThisWeek > 1 ? "s" : ""} due this week, ${money(c.total, c.currency)}${big ? `, the biggest ${big.who} ${money(big.amount, c.currency)} on ${shortDate(new Date(big.due), z)}` : ""}`);
-    } else parts.push("nothing due this week");
-    if (c.overdue) parts.push(`${c.overdue} overdue, ${money(c.overdueTotal, c.currency)}`);
-    return `${c.company}: ${parts.join(". ")}.`;
-  });
-  return { today, tomorrow, confirm, bills, problems: b.problems };
+  const problems: string[] = [];
+  const db = await getDb();
+  const todayYmd = ymdIn(now, z);
+  const tomorrowYmd = ymdIn(new Date(now.getTime() + 86_400_000), z);
+
+  // Calendar: his own calendar plus the EBM OS one.
+  let events: (BriefEvent & { ymd: string })[] = [];
+  const box = scannedMailboxes(await listConnections("google"))[0];
+  if (box) {
+    try {
+      const cals = ["primary"];
+      const ebm = await getSetting<{ id: string }>(`cal:${box.id}`);
+      if (ebm?.id) cals.push(ebm.id);
+      const from = new Date(now.getTime() - 86_400_000);
+      const to = new Date(now.getTime() + 3 * 86_400_000);
+      for (const c of cals) {
+        for (const e of await google.listEvents(box.id, c, from, to)) {
+          const allDay = !e.start.dateTime;
+          const start = new Date(e.start.dateTime ?? e.start.date + "T00:00:00Z");
+          events.push({ title: cleanTitle(e.summary ?? "(no title)"), start, allDay, ymd: allDay ? e.start.date! : ymdIn(start, z) });
+        }
+      }
+      events = events.sort((a, b) => a.start.getTime() - b.start.getTime());
+    } catch (e) {
+      problems.push(`Calendar could not be read: ${(e as Error).message.slice(0, 100)}`);
+    }
+  }
+
+  const since = new Date(now.getTime() - 24 * 3600_000);
+  const added = await db.select().from(schema.scheduleItems).where(and(eq(schema.scheduleItems.status, "added"), gte(schema.scheduleItems.decidedAt, since)));
+  const bills = await db.select().from(schema.invoices).where(and(gte(schema.invoices.createdAt, since), inArray(schema.invoices.kind, ["invoice", "bill", "payment_request", "reminder", "statement"])));
+  const notInXero = await db.select().from(schema.invoices).where(eq(schema.invoices.status, "not_in_xero"));
+  const recentMail = await db.select({ notes: schema.emails.notes }).from(schema.emails).where(gte(schema.emails.receivedAt, since));
+
+  const xeroBills: Brief["xeroBills"] = [];
+  if (xero.isTokenOwner()) {
+    try {
+      const tenants = (await getSetting<xero.TenantInfo[]>("xero:tenants")) ?? [];
+      const week = new Date(now.getTime() + 7 * 86_400_000).toISOString().slice(0, 10);
+      for (const t of tenants) {
+        const inv = await xero.invoices(t.tenantId, { status: "AUTHORISED", type: "ACCPAY" });
+        const upcoming = inv.filter((i) => i.DueDateString.slice(0, 10) >= todayYmd && i.DueDateString.slice(0, 10) <= week).sort((a, b) => b.AmountDue - a.AmountDue);
+        const late = inv.filter((i) => i.DueDateString.slice(0, 10) < todayYmd);
+        xeroBills.push({
+          company: t.name,
+          currency: t.baseCurrency,
+          dueThisWeek: upcoming.length,
+          total: upcoming.reduce((s, i) => s + i.AmountDue, 0),
+          overdue: late.length,
+          overdueTotal: late.reduce((s, i) => s + i.AmountDue, 0),
+          biggest: upcoming[0] ? { who: upcoming[0].Contact.Name, amount: upcoming[0].AmountDue, due: upcoming[0].DueDateString.slice(0, 10) } : null,
+        });
+      }
+    } catch (e) {
+      problems.push(`Xero could not be read: ${(e as Error).message.slice(0, 100)}`);
+    }
+  }
+
+  const health = await checkHealth().catch((e) => ({ problems: [`Health check failed: ${(e as Error).message}`] }));
+
+  return {
+    date: now,
+    today: events.filter((e) => e.ymd === todayYmd),
+    tomorrow: events.filter((e) => e.ymd === tomorrowYmd),
+    added: { count: added.length, emails: new Set(added.map((a) => a.emailId)).size, examples: added.slice(0, 3).map((a) => a.title) },
+    newBills: bills.sort((a, b) => (b.usdApprox ?? 0) - (a.usdApprox ?? 0)).map((b) => ({ vendor: b.vendor, amount: b.amount, currency: b.currency, dueDate: b.dueDate, entity: b.entity })),
+    notInXero: notInXero.map((b) => ({ vendor: b.vendor, amount: b.amount, currency: b.currency })),
+    xeroBills,
+    unreadable: [...new Set(recentMail.flatMap((m) => m.notes))].slice(0, 5),
+    problems: [...problems, ...health.problems],
+  };
+}
+
+const join = (xs: string[]) => (xs.length <= 1 ? xs.join("") : xs.slice(0, -1).join(", ") + " and " + xs[xs.length - 1]);
+
+export function briefLines(b: Brief) {
+  const z = env.timezone;
+  const ev = (e: BriefEvent) => (e.allDay ? `${e.title} (all day)` : `${e.title} at ${tfmt(e.start, z)}`);
+  const out: { label: string; text: string }[] = [];
+  out.push({ label: "Today", text: b.today.length ? join(b.today.map(ev)) + "." : "Nothing in the calendar." });
+  out.push({ label: "Tomorrow", text: b.tomorrow.length ? join(b.tomorrow.map(ev)) + "." : "Nothing in the calendar." });
+  if (b.added.count)
+    out.push({ label: "Added to your calendar", text: `${b.added.count} date${b.added.count > 1 ? "s" : ""} from ${b.added.emails} email${b.added.emails > 1 ? "s" : ""}, including ${join(b.added.examples)}.` });
+
+  const money: string[] = [];
+  if (b.newBills.length) {
+    const top = b.newBills[0];
+    money.push(`${b.newBills.length} new bill${b.newBills.length > 1 ? "s" : ""} since yesterday. The biggest is ${top.vendor}, ${money2(top.amount, top.currency)}${top.dueDate ? `, due ${shortYmd(top.dueDate)}` : ""}${top.entity ? ` (${top.entity})` : ""}.`);
+  }
+  if (b.notInXero.length) money.push(`${b.notInXero.length} bill${b.notInXero.length > 1 ? "s have" : " has"} not shown up in Xero after 3 days: ${join(b.notInXero.slice(0, 3).map((x) => `${x.vendor} ${money2(x.amount, x.currency)}`))}.`);
+  for (const c of b.xeroBills) {
+    const parts = [c.dueThisWeek ? `${c.dueThisWeek} due this week, ${money2(c.total, c.currency)}${c.biggest ? `, the biggest ${c.biggest.who} ${money2(c.biggest.amount, c.currency)}` : ""}` : "nothing due this week"];
+    if (c.overdue) parts.push(`${c.overdue} overdue, ${money2(c.overdueTotal, c.currency)}`);
+    money.push(`${c.company}: ${parts.join(". ")}.`);
+  }
+  if (money.length) out.push({ label: "Money", text: money.join(" ") });
+  if (b.unreadable.length) out.push({ label: "Couldn't read", text: b.unreadable.join(". ") + ". Worth opening these yourself." });
+  out.push({ label: "System", text: b.problems.length ? `Problem: ${b.problems.join(". ")}. Autoploy has been alerted.` : "Everything ran normally." });
+  return out;
+}
+const money2 = money;
+
+export function briefText(b: Brief): string {
+  return [`EBM brief, ${dfmt(b.date, env.timezone)}`, "", ...briefLines(b).flatMap((l) => [`${l.label}: ${l.text}`, ""]), "Open EBM OS: " + (process.env.APP_URL ?? "")].join("\n");
 }
 
 export function briefHtml(b: Brief): string {
-  const z = env.timezone;
-  const L = briefLines(b);
   const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
-  const url = process.env.APP_URL ?? "https://web-production-d80c0.up.railway.app";
-  const p = (label: string, text: string) => `<p style="margin:0 0 18px"><b>${label}</b><br>${esc(text)}</p>`;
+  const url = process.env.APP_URL ?? "";
   return `<div style="font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px 20px;color:#1c1c1e;font-size:19px;line-height:1.55">
-<p style="margin:0 0 22px;font-size:22px;font-weight:700">${dfmt(b.date, z)}</p>
-${p("Today", L.today)}
-${p("Tomorrow", L.tomorrow)}
-${p("To confirm", L.confirm)}
-${p("Bills", L.bills.join(" "))}
-${L.problems.length ? p("Problems", L.problems.join(" ")) : ""}
-<p style="margin-top:28px"><a href="${url}" style="display:inline-block;background:#1c1c1e;color:#fff;padding:14px 22px;border-radius:10px;text-decoration:none;font-size:18px;font-weight:600">Open EBM OS</a></p>
+<p style="margin:0 0 22px;font-size:22px;font-weight:700">${dfmt(b.date, env.timezone)}</p>
+${briefLines(b)
+  .map((l) => `<p style="margin:0 0 18px"><b>${l.label}</b><br>${esc(l.text)}</p>`)
+  .join("\n")}
+${url ? `<p style="margin-top:28px"><a href="${url}" style="display:inline-block;background:#1c1c1e;color:#fff;padding:14px 22px;border-radius:10px;text-decoration:none;font-size:18px;font-weight:600">Open EBM OS</a></p>` : ""}
 </div>`;
 }
 
-// ---- delivery via Gmail (needs a connection with gmail.send) ----
-
 export async function sendBrief(to: string, senderConnectionId: string) {
   const b = await buildBrief();
-  const subject = `EBM brief, ${dfmt(b.date, env.timezone)}`;
-  const boundary = "ebm" + Date.now();
-  const raw = [
-    `To: ${to}`,
-    `Subject: ${subject}`,
-    "MIME-Version: 1.0",
-    `Content-Type: multipart/alternative; boundary="${boundary}"`,
-    "",
-    `--${boundary}`,
-    "Content-Type: text/plain; charset=UTF-8",
-    "",
-    briefText(b),
-    `--${boundary}`,
-    "Content-Type: text/html; charset=UTF-8",
-    "",
-    briefHtml(b),
-    `--${boundary}--`,
-  ].join("\r\n");
-  const token = await google.accessToken(senderConnectionId);
-  const res = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
-    method: "POST",
-    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-    body: JSON.stringify({ raw: Buffer.from(raw).toString("base64url") }),
-  });
-  if (!res.ok) throw new Error(`Gmail send ${res.status}: ${(await res.text()).slice(0, 200)}`);
-  await log("system", "brief.sent", { to, today: b.today.length, tomorrow: b.tomorrow.length, pending: b.pending.count });
+  await google.sendEmail(senderConnectionId, { to, subject: `EBM brief, ${dfmt(b.date, env.timezone)}`, text: briefText(b), html: briefHtml(b) });
+  await log("system", "brief.sent", { to, today: b.today.length, added: b.added.count, bills: b.newBills.length });
   return b;
 }

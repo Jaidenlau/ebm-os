@@ -1,13 +1,22 @@
-// Admin only: store a connection in the vault without shell access to the server.
-// POST { provider: "google"|"xero"|"hhdm", refresh?: string }  with  Authorization: Bearer <APP_PASSWORD>
+// Admin only (Authorization: Bearer <APP_PASSWORD>). Lets Autoploy operate production from the
+// command line without shell access and without copying keys between machines.
 import { timingSafeEqual } from "node:crypto";
+import { and, eq, gte, notInArray, sql } from "drizzle-orm";
 import { env } from "@/lib/env";
-import { saveConnection, markOk } from "@/connectors/vault";
+import { saveConnection, markOk, listConnections } from "@/connectors/vault";
 import * as google from "@/connectors/google";
 import * as xero from "@/connectors/xero";
 import * as hhdm from "@/connectors/hhdm";
 import { getDb, schema } from "@/db";
-import { eq } from "drizzle-orm";
+import { ingest } from "@/jobs/ingest";
+import { syncCalendar } from "@/jobs/calendar";
+import { processNewInvoices, pollXero, reconcileWithXero } from "@/jobs/invoices";
+import { checkHealth } from "@/jobs/watchdog";
+import { buildBrief, briefText, sendBrief } from "@/jobs/brief";
+import { getSetting, setSetting } from "@/lib/settings";
+
+export const dynamic = "force-dynamic";
+export const maxDuration = 800;
 
 function authed(req: Request) {
   const given = Buffer.from((req.headers.get("authorization") ?? "").replace(/^Bearer /, ""));
@@ -15,41 +24,124 @@ function authed(req: Request) {
   return given.length === want.length && timingSafeEqual(given, want);
 }
 
+type Body = Record<string, unknown> & { provider?: string; action?: string };
+
 export async function POST(req: Request) {
   if (!authed(req)) return Response.json({ error: "unauthorized" }, { status: 401 });
-  const body = (await req.json()) as { provider: string; refresh?: string };
+  const body = (await req.json()) as Body;
+  const action = body.action ?? body.provider;
   try {
-    if (body.provider === "google") {
-      if (!body.refresh) throw new Error("refresh required");
-      const tmpId = `google:pending-${Date.now()}`;
-      await saveConnection({ id: tmpId, provider: "google", label: "pending", secret: { refresh_token: body.refresh } });
-      const me = await google.whoAmI(tmpId);
-      const id = `google:${me.emailAddress.toLowerCase()}`;
-      await saveConnection({ id, provider: "google", label: me.emailAddress, secret: { refresh_token: body.refresh } });
-      await markOk(id);
-      await (await getDb()).delete(schema.connections).where(eq(schema.connections.id, tmpId));
-      return Response.json({ ok: true, connected: me.emailAddress });
+    const db = await getDb();
+    switch (action) {
+      case "google": {
+        const refresh = String(body.refresh ?? "");
+        if (!refresh) throw new Error("refresh required");
+        const tmpId = `google:pending-${Date.now()}`;
+        await saveConnection({ id: tmpId, provider: "google", label: "pending", secret: { refresh_token: refresh } });
+        const me = await google.whoAmI(tmpId);
+        const id = `google:${me.emailAddress.toLowerCase()}`;
+        const meta: Record<string, unknown> = {};
+        if (body.expiresAt) meta.expiresAt = String(body.expiresAt);
+        if (body.role) meta.role = String(body.role);
+        await saveConnection({ id, provider: "google", label: me.emailAddress, secret: { refresh_token: refresh }, meta });
+        await markOk(id);
+        await db.delete(schema.connections).where(eq(schema.connections.id, tmpId));
+        return Response.json({ ok: true, connected: me.emailAddress });
+      }
+      case "set-meta": {
+        const id = String(body.connection);
+        const [row] = await db.select().from(schema.connections).where(eq(schema.connections.id, id));
+        if (!row) throw new Error("no such connection");
+        await db.update(schema.connections).set({ meta: { ...row.meta, ...(body.meta as object) } }).where(eq(schema.connections.id, id));
+        return Response.json({ ok: true });
+      }
+      case "xero": {
+        const refresh = String(body.refresh ?? "");
+        if (!refresh) throw new Error("refresh required");
+        await saveConnection({ id: "xero:auth", provider: "xero", label: "Xero login", secret: { refresh_token: refresh } });
+        const tenants = await xero.syncTenants();
+        return Response.json({ ok: true, connected: tenants.map((t) => t.tenantName) });
+      }
+      case "hhdm": {
+        const accs = await hhdm.accounts();
+        await saveConnection({ id: "hhdm", provider: "hhdm", label: "HH Data Management", secret: { via: "env" }, meta: { accounts: accs.map((a) => a.name) } });
+        await markOk("hhdm");
+        return Response.json({ ok: true, connected: accs.map((a) => a.name) });
+      }
+      case "purge": {
+        const id = String(body.connection ?? "");
+        const a = await db.delete(schema.scheduleItems).where(eq(schema.scheduleItems.connectionId, id)).returning({ id: schema.scheduleItems.id });
+        const e = await db.delete(schema.emails).where(eq(schema.emails.connectionId, id)).returning({ id: schema.emails.id });
+        return Response.json({ ok: true, removedItems: a.length, removedEmails: e.length });
+      }
+      case "purge-orphan-activity": {
+        // Activity rows that point at emails no longer in the ledger (e.g. a mailbox that was purged).
+        const r = await db.execute(sql`delete from activity where detail ? 'emailId' and not exists (select 1 from emails where emails.id = activity.detail->>'emailId') returning id`);
+        return Response.json({ ok: true, removed: r.rows.length });
+      }
+      case "reset-pipeline": {
+        // Start the email pipeline from scratch (keeps connections, alerts history and settings like the calendar id).
+        if (body.confirm !== "yes") throw new Error("confirm: yes required");
+        await db.delete(schema.scheduleItems).where(notInArray(schema.scheduleItems.status, ["added", "to_remove"]));
+        const kept = await db.select({ n: sql<number>`count(*)::int` }).from(schema.scheduleItems);
+        await db.delete(schema.emails);
+        await db.delete(schema.invoices).where(eq(schema.invoices.source, "email"));
+        await db.execute(sql`delete from settings where key like 'wm:%'`);
+        return Response.json({ ok: true, keptCalendarItems: kept[0].n });
+      }
+      case "ingest":
+        return Response.json({ ok: true, report: await ingest({ dryRun: !!body.dryRun, budgetMs: Number(body.budgetMs ?? 600_000), windowQuery: body.windowQuery as string | undefined, onlyMessageId: body.messageId as string | undefined }) });
+      case "calendar":
+        return Response.json({ ok: true, result: await syncCalendar() });
+      case "invoices":
+        return Response.json({ ok: true, alerts: await processNewInvoices() });
+      case "xero-poll":
+        return Response.json({ ok: true, result: await pollXero() });
+      case "xero-reconcile":
+        return Response.json({ ok: true, result: await reconcileWithXero() });
+      case "health":
+        return Response.json(await checkHealth());
+      case "brief":
+        if (body.send) return Response.json({ ok: true, sent: !!(await sendBrief(String(body.to ?? process.env.BRIEF_TO), String(process.env.BRIEF_FROM))) });
+        return Response.json({ ok: true, text: briefText(await buildBrief()) });
+      case "setting":
+        if (body.value !== undefined) await setSetting(String(body.key), body.value);
+        return Response.json({ ok: true, value: await getSetting(String(body.key)) });
+      case "connections":
+        return Response.json((await listConnections()).map((c) => ({ id: c.id, label: c.label, meta: c.meta, lastOkAt: c.lastOkAt, lastError: c.lastError })));
+      case "stats": {
+        const since = new Date(Date.now() - Number(body.hours ?? 24) * 3600_000);
+        const emails = await db.select({ status: schema.emails.status, n: sql<number>`count(*)::int` }).from(schema.emails).groupBy(schema.emails.status);
+        const items = await db.select({ status: schema.scheduleItems.status, n: sql<number>`count(*)::int` }).from(schema.scheduleItems).groupBy(schema.scheduleItems.status);
+        const inv = await db.select({ source: schema.invoices.source, status: schema.invoices.status, n: sql<number>`count(*)::int` }).from(schema.invoices).groupBy(schema.invoices.source, schema.invoices.status);
+        const recent = await db.select({ n: sql<number>`count(*)::int` }).from(schema.emails).where(gte(schema.emails.receivedAt, since));
+        return Response.json({ emails, items, invoices: inv, receivedInWindow: recent[0].n });
+      }
+      case "items": {
+        const rows = await db.select().from(schema.scheduleItems).where(body.status ? eq(schema.scheduleItems.status, String(body.status)) : undefined).orderBy(schema.scheduleItems.startAt).limit(Number(body.limit ?? 300));
+        return Response.json(rows.map((r) => ({ title: r.title, kind: r.kind, start: r.startAt, end: r.endAt, allDay: r.allDay, tz: r.timezone, conf: r.confidence, status: r.status, quote: r.sourceQuote.slice(0, 100), date: r.dateQuote?.slice(0, 40), src: r.sourceName.slice(0, 50), dup: r.duplicateOf, err: r.lastError })));
+      }
+      case "invoice-list": {
+        const rows = await db.select().from(schema.invoices).orderBy(schema.invoices.receivedAt).limit(Number(body.limit ?? 300));
+        return Response.json(rows.map((r) => ({ source: r.source, vendor: r.vendor, amount: r.amount, currency: r.currency, usd: r.usdApprox && Math.round(r.usdApprox), due: r.dueDate, billTo: r.billTo, entity: r.entity, kind: r.kind, verified: r.verified, status: r.status, alerted: !!r.alertedAt, received: r.receivedAt, quote: r.quote?.slice(0, 60) })));
+      }
+      case "failed-emails": {
+        const rows = await db.select().from(schema.emails).where(and(eq(schema.emails.status, String(body.status ?? "failed")))).limit(100);
+        return Response.json(rows.map((r) => ({ id: r.id, subject: r.subject, from: r.from, attempts: r.attempts, error: r.error })));
+      }
+      case "xero-get": {
+        // Read-only window into Xero for development (production holds the key).
+        const path = String(body.path ?? "");
+        if (!/^(Invoices|Organisation|Contacts)$/.test(path)) throw new Error("path not allowed");
+        const tenants = (await getSetting<xero.TenantInfo[]>("xero:tenants")) ?? [];
+        const t = tenants.find((x) => x.name === body.tenant) ?? tenants[0];
+        if (path === "Invoices") return Response.json(await xero.invoices(t.tenantId, { type: "ACCPAY", status: body.status as string | undefined }));
+        if (path === "Organisation") return Response.json(await xero.organisation(t.tenantId));
+        return Response.json({ error: "not implemented" });
+      }
+      default:
+        return Response.json({ error: `unknown action ${action}` }, { status: 400 });
     }
-    if (body.provider === "xero") {
-      if (!body.refresh) throw new Error("refresh required");
-      await saveConnection({ id: "xero:auth", provider: "xero", label: "Xero login", secret: { refresh_token: body.refresh } });
-      const tenants = await xero.syncTenants();
-      return Response.json({ ok: true, connected: tenants.map((t) => t.tenantName) });
-    }
-    if (body.provider === "hhdm") {
-      const accs = await hhdm.accounts();
-      await saveConnection({ id: "hhdm", provider: "hhdm", label: "HH Data Management", secret: { via: "env" }, meta: { accounts: accs.map((a) => a.name) } });
-      await markOk("hhdm");
-      return Response.json({ ok: true, connected: accs.map((a) => a.name) });
-    }
-    if (body.provider === "purge") {
-      const id = (body as { connection?: string }).connection ?? "";
-      const db = await getDb();
-      const a = await db.delete(schema.scheduleItems).where(eq(schema.scheduleItems.connectionId, id)).returning({ id: schema.scheduleItems.id });
-      const b = await db.delete(schema.emails).where(eq(schema.emails.connectionId, id)).returning({ id: schema.emails.id });
-      return Response.json({ ok: true, removedItems: a.length, removedEmails: b.length });
-    }
-    return Response.json({ error: "unknown provider" }, { status: 400 });
   } catch (e) {
     return Response.json({ error: (e as Error).message }, { status: 500 });
   }

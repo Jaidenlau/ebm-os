@@ -1,32 +1,54 @@
-// Runs once when the server starts. Checks mail every 10 minutes.
+// Runs once when the server starts and schedules everything:
+//   every 5 min   read new email -> calendar -> bill alerts
+//   every 30 min  new bills in Xero
+//   every 15 min  watchdog (emails Autoploy if anything has stopped working)
+//   03:15 daily   catch-up: re-list the last 3 days of email, process anything missed; Xero check
+//   07:00 daily   morning brief
+// Each job is wrapped so one failure never stops the others, and every failure is reported.
 export async function register() {
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
   if (process.env.EBM_SCHEDULER === "off") return;
   const { Cron } = await import("croner");
-  const { scanInbox } = await import("@/jobs/scan-inbox");
-  new Cron("*/10 * * * *", { protect: true }, async () => {
-    try {
-      const r = await scanInbox({ max: 30 });
-      const n = r.reduce((s, x) => s + x.items, 0);
-      if (n) console.log(`[scheduler] ${n} new items to confirm`);
-    } catch (e) {
-      console.error("[scheduler] scan failed:", (e as Error).message);
-    }
-  });
-  const { sendBrief } = await import("@/jobs/brief");
   const { env } = await import("@/lib/env");
+  const { ingest } = await import("@/jobs/ingest");
+  const { syncCalendar } = await import("@/jobs/calendar");
+  const { processNewInvoices, pollXero, reconcileWithXero } = await import("@/jobs/invoices");
+  const { runWatchdog } = await import("@/jobs/watchdog");
+  const { sendBrief } = await import("@/jobs/brief");
+  const { opsAlert } = await import("@/lib/alerts");
+
+  const guard = (name: string, fn: () => Promise<unknown>) => async () => {
+    try {
+      const r = await fn();
+      if (r) console.log(`[${name}]`, JSON.stringify(r).slice(0, 400));
+    } catch (e) {
+      const msg = (e as Error).message;
+      console.error(`[${name}] failed:`, msg);
+      await opsAlert(`job:${name}`, `${name} failed`, msg.slice(0, 1000), true);
+    }
+  };
+
+  const mailCycle = async () => {
+    const r = await ingest();
+    const cal = await syncCalendar();
+    const alerts = await processNewInvoices();
+    return { ingest: r, calendar: cal, alerts };
+  };
+
+  new Cron("*/5 * * * *", { protect: true }, guard("mail", mailCycle));
+  new Cron("*/30 * * * *", { protect: true }, guard("xero", pollXero));
+  new Cron("*/15 * * * *", { protect: true }, guard("watchdog", runWatchdog));
+  new Cron("15 3 * * *", { timezone: env.timezone, protect: true }, guard("catch-up", async () => {
+    const r = await ingest({ windowQuery: "newer_than:3d" });
+    const x = await reconcileWithXero();
+    return { ingest: r, xero: x };
+  }));
+
   const to = process.env.BRIEF_TO;
   const from = process.env.BRIEF_FROM;
-  if (to && from) {
-    new Cron(process.env.BRIEF_CRON ?? "0 7 * * *", { timezone: env.timezone, protect: true }, async () => {
-      try {
-        const b = await sendBrief(to, from);
-        console.log(`[scheduler] brief sent to ${to}: ${b.today.length} today, ${b.pending.count} pending`);
-      } catch (e) {
-        console.error("[scheduler] brief failed:", (e as Error).message);
-      }
-    });
-    console.log(`[scheduler] daily brief at 07:00 ${env.timezone} to ${to}`);
-  }
-  console.log("[scheduler] inbox scan every 10 min");
+  if (to && from) new Cron(process.env.BRIEF_CRON ?? "0 7 * * *", { timezone: env.timezone, protect: true }, guard("brief", () => sendBrief(to, from)));
+
+  // First cycle right away instead of waiting up to 5 minutes after a deploy.
+  setTimeout(guard("mail", mailCycle), 20_000);
+  console.log(`[scheduler] mail every 5 min, Xero every 30 min, watchdog every 15 min, brief 07:00 ${env.timezone}${to ? ` to ${to}` : " (off)"}`);
 }

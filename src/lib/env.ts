@@ -52,6 +52,10 @@ export const env = {
     return req("ANTHROPIC_API_KEY");
   },
   aiModel: process.env.AI_MODEL ?? "claude-sonnet-5-5",
+  // Reads scanned PDFs and photos; defaults to the main model.
+  get transcribeModel() {
+    return process.env.TRANSCRIBE_MODEL ?? this.aiModel;
+  },
 
   // Earl's timezone for the brief and date interpretation.
   timezone: process.env.EBM_TIMEZONE ?? "Asia/Singapore",

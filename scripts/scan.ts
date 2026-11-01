@@ -1,9 +1,8 @@
-// npm run scan              -> scan recent mail, store pending items
-// npm run scan -- --dry     -> show what would be extracted, store nothing
-// npm run scan -- --q "from:grace subject:BCN" --dry
-// npm run scan -- --id <gmailMessageId> --dry
+// npm run scan -- --q "subject:Monza"      dry run: shows what would be found, writes nothing
+// npm run scan -- --id <gmailMessageId>    dry run on one email
+// npm run scan -- --real                   real run of the normal 5-minute cycle (dev: no calendar writes)
 import "dotenv/config";
-import { scanInbox } from "@/jobs/scan-inbox";
+import { ingest } from "@/jobs/ingest";
 
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`);
@@ -11,14 +10,9 @@ function arg(name: string): string | undefined {
 }
 
 async function main() {
-  const report = await scanInbox({
-    dryRun: process.argv.includes("--dry"),
-    query: arg("q"),
-    onlyMessageId: arg("id"),
-    max: Number(arg("max") ?? 40),
-  });
-  console.log("\nSummary");
-  for (const r of report) console.log(`  ${r.items} items, ${r.dropped} dropped  | ${r.subject}${r.skipped ? "  (" + r.skipped + ")" : ""}`);
+  const real = process.argv.includes("--real");
+  const report = await ingest({ dryRun: !real, windowQuery: arg("q"), onlyMessageId: arg("id"), budgetMs: 15 * 60_000 });
+  console.log("\n", JSON.stringify(report, null, 1));
   process.exit(0);
 }
 main().catch((e) => {

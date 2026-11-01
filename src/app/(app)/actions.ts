@@ -2,44 +2,27 @@
 
 import { revalidatePath } from "next/cache";
 import { requireSession } from "@/lib/session";
-import { confirmItem, rejectItem, undoItem, confirmEmail, rejectEmail } from "@/jobs/confirm";
-import { scanInbox } from "@/jobs/scan-inbox";
+import { removeItem, removeEmailItems, syncCalendar } from "@/jobs/calendar";
+import { ingest } from "@/jobs/ingest";
+import { processNewInvoices } from "@/jobs/invoices";
 
-export async function confirmAction(formData: FormData) {
+export async function removeItemAction(formData: FormData) {
   await requireSession();
-  await confirmItem(String(formData.get("id")));
-  revalidatePath("/");
-  revalidatePath("/calendar");
-}
-
-export async function rejectAction(formData: FormData) {
-  await requireSession();
-  await rejectItem(String(formData.get("id")));
+  await removeItem(String(formData.get("id")));
   revalidatePath("/");
 }
 
-export async function undoAction(formData: FormData) {
+export async function removeEmailAction(formData: FormData) {
   await requireSession();
-  await undoItem(String(formData.get("id")));
-  revalidatePath("/");
-  revalidatePath("/calendar");
-}
-
-export async function scanNowAction() {
-  await requireSession();
-  await scanInbox({ max: 30 });
+  await removeEmailItems(String(formData.get("emailId")));
   revalidatePath("/");
 }
 
-export async function confirmEmailAction(formData: FormData) {
+export async function checkNowAction() {
   await requireSession();
-  await confirmEmail(String(formData.get("emailId")));
+  await ingest({ budgetMs: 120_000 });
+  await syncCalendar();
+  await processNewInvoices();
   revalidatePath("/");
-  revalidatePath("/calendar");
-}
-
-export async function rejectEmailAction(formData: FormData) {
-  await requireSession();
-  await rejectEmail(String(formData.get("emailId")));
-  revalidatePath("/");
+  revalidatePath("/money");
 }

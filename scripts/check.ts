@@ -28,7 +28,8 @@ async function main() {
   }
 
   console.log("\nXero");
-  try {
+  if (!xero.isTokenOwner()) console.log("  --   held by production (checked there)");
+  else try {
     const tenants = await xero.syncTenants();
     for (const t of tenants) {
       try {

@@ -1,31 +1,85 @@
 import { env } from "@/lib/env";
-import { readSecret, markOk, markError, updateSecret } from "./vault";
+import { readSecret, markOk, markError } from "./vault";
 
-// Minimal Google client over plain fetch. Scopes in use:
-// gmail.readonly, calendar, tasks, drive.readonly.
+// Google client over plain fetch. Scopes in use:
+// gmail.readonly (+ gmail.send on the Autoploy sender account), calendar, tasks, drive.readonly.
+//
+// Reliability rules:
+// - Every call retries on rate limits (429, 403 quota), server errors (5xx) and network drops,
+//   with exponential backoff, honouring Retry-After. Google's per-user quota is easy to hit.
+// - Calls are paced (a small gap between requests) so bursts don't trip the quota at all.
+// - A dead refresh token (invalid_grant) is NOT retried: it is reported straight away.
 
-type GoogleSecret = { refresh_token: string; access_token?: string; expires_at?: number };
+type GoogleSecret = { refresh_token: string };
 
 const cache = new Map<string, { token: string; exp: number }>();
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+export class GoogleAuthError extends Error {}
+
+let lastCall = 0;
+const MIN_GAP_MS = 120;
+async function pace() {
+  const wait = lastCall + MIN_GAP_MS - Date.now();
+  lastCall = Math.max(Date.now(), lastCall + MIN_GAP_MS);
+  if (wait > 0) await sleep(wait);
+}
+
+function retryable(status: number, body: string) {
+  if (status === 429 || status >= 500) return true;
+  if (status === 403 && /rateLimitExceeded|userRateLimitExceeded|quotaExceeded|Quota exceeded|backendError/i.test(body)) return true;
+  return false;
+}
+
+// fetch with retries. Returns the Response for the caller to read.
+export async function fetchRetry(url: string, init: RequestInit, label: string, attempts = 7): Promise<Response> {
+  let delay = 1500;
+  for (let i = 1; ; i++) {
+    await pace();
+    let res: Response | null = null;
+    let netErr: unknown = null;
+    try {
+      res = await fetch(url, init);
+    } catch (e) {
+      netErr = e;
+    }
+    if (res && res.ok) return res;
+    const body = res ? await res.clone().text() : String(netErr);
+    const canRetry = netErr !== null || (res !== null && retryable(res.status, body));
+    if (!canRetry || i >= attempts) {
+      if (res) return res; // caller turns it into an error with the body
+      throw new Error(`${label}: network error after ${i} tries: ${String(netErr).slice(0, 200)}`);
+    }
+    const ra = res?.headers.get("retry-after");
+    const wait = ra && /^\d+$/.test(ra) ? Number(ra) * 1000 : delay + Math.random() * 500;
+    await sleep(Math.min(wait, 60_000));
+    delay = Math.min(delay * 2, 60_000);
+  }
+}
 
 export async function accessToken(connectionId: string): Promise<string> {
   const hit = cache.get(connectionId);
   if (hit && hit.exp > Date.now() + 60_000) return hit.token;
   const s = await readSecret<GoogleSecret>(connectionId);
-  const res = await fetch("https://oauth2.googleapis.com/token", {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      client_id: env.googleClientId,
-      client_secret: env.googleClientSecret,
-      refresh_token: s.refresh_token,
-      grant_type: "refresh_token",
-    }),
-  });
+  const res = await fetchRetry(
+    "https://oauth2.googleapis.com/token",
+    {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: env.googleClientId,
+        client_secret: env.googleClientSecret,
+        refresh_token: s.refresh_token,
+        grant_type: "refresh_token",
+      }),
+    },
+    "Google token",
+  );
   const body = await res.json();
   if (!res.ok) {
     const msg = `${body.error}: ${body.error_description ?? ""}`;
     await markError(connectionId, msg);
+    if (body.error === "invalid_grant") throw new GoogleAuthError(`Google access for ${connectionId} has been revoked or expired (${msg}). It must be reconnected.`);
     throw new Error(`Google token refresh failed for ${connectionId}: ${msg}`);
   }
   cache.set(connectionId, { token: body.access_token, exp: Date.now() + body.expires_in * 1000 });
@@ -35,18 +89,20 @@ export async function accessToken(connectionId: string): Promise<string> {
 
 async function g<T>(connectionId: string, url: string, init?: RequestInit): Promise<T> {
   const token = await accessToken(connectionId);
-  const res = await fetch(url, {
-    ...init,
-    headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...(init?.headers ?? {}) },
-  });
+  const res = await fetchRetry(
+    url,
+    { ...init, headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...(init?.headers ?? {}) } },
+    `Google ${url.split("?")[0]}`,
+  );
   if (!res.ok) {
     const text = await res.text();
-    throw new Error(`Google ${res.status} ${url}: ${text.slice(0, 300)}`);
+    throw new Error(`Google ${res.status} ${url.split("?")[0]}: ${text.slice(0, 300)}`);
   }
+  if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
 }
 
-// Exchange a one-time auth code (from the localhost redirect) for tokens and store them.
+// Exchange a one-time auth code (from the localhost redirect) for tokens.
 export async function connectWithCode(code: string, redirectUri = "http://localhost") {
   const res = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
@@ -62,7 +118,7 @@ export async function connectWithCode(code: string, redirectUri = "http://localh
   const body = await res.json();
   if (!res.ok) throw new Error(`${body.error}: ${body.error_description ?? ""}`);
   if (!body.refresh_token) throw new Error("Google did not return a refresh token. Re-run the link with prompt=consent.");
-  return body as { refresh_token: string; access_token: string };
+  return body as { refresh_token: string; access_token: string; scope: string };
 }
 
 export async function whoAmI(connectionId: string) {
@@ -85,16 +141,18 @@ export type GmailMessage = {
   threadId: string;
   snippet: string;
   internalDate: string;
+  labelIds?: string[];
   payload: GmailPart;
 };
 
-export async function listMessageIds(connectionId: string, query: string, max = 50): Promise<string[]> {
+// All message ids matching the query (newest first). Paginates until done or `max` reached.
+export async function listMessageIds(connectionId: string, query: string, max = 5000): Promise<string[]> {
   const ids: string[] = [];
   let pageToken: string | undefined;
   while (ids.length < max) {
     const url = new URL("https://gmail.googleapis.com/gmail/v1/users/me/messages");
     url.searchParams.set("q", query);
-    url.searchParams.set("maxResults", String(Math.min(100, max - ids.length)));
+    url.searchParams.set("maxResults", String(Math.min(500, max - ids.length)));
     if (pageToken) url.searchParams.set("pageToken", pageToken);
     const r = await g<{ messages?: { id: string }[]; nextPageToken?: string }>(connectionId, url.toString());
     ids.push(...(r.messages ?? []).map((m) => m.id));
@@ -120,11 +178,13 @@ export function header(m: GmailMessage, name: string): string {
   return m.payload.headers?.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value ?? "";
 }
 
+export type Attachment = { id: string; name: string; mime: string; size: number };
+
 // Flatten the MIME tree into plain text + a list of attachments.
 export function flatten(m: GmailMessage) {
   let text = "";
   let html = "";
-  const attachments: { id: string; name: string; mime: string; size: number }[] = [];
+  const attachments: Attachment[] = [];
   const walk = (p: GmailPart) => {
     if (p.filename && p.body?.attachmentId) {
       attachments.push({ id: p.body.attachmentId, name: p.filename, mime: p.mimeType, size: p.body.size });
@@ -164,6 +224,34 @@ export function gmailLink(messageId: string): string {
   return `https://mail.google.com/mail/u/0/#all/${messageId}`;
 }
 
+// Send an email from a connected account (needs gmail.send).
+export async function sendEmail(connectionId: string, msg: { to: string; subject: string; text: string; html?: string }) {
+  const enc = (s: string) => (/^[\x20-\x7e]*$/.test(s) ? s : `=?UTF-8?B?${Buffer.from(s).toString("base64")}?=`);
+  const boundary = "ebm" + Date.now();
+  const raw = msg.html
+    ? [
+        `To: ${msg.to}`,
+        `Subject: ${enc(msg.subject)}`,
+        "MIME-Version: 1.0",
+        `Content-Type: multipart/alternative; boundary="${boundary}"`,
+        "",
+        `--${boundary}`,
+        "Content-Type: text/plain; charset=UTF-8",
+        "",
+        msg.text,
+        `--${boundary}`,
+        "Content-Type: text/html; charset=UTF-8",
+        "",
+        msg.html,
+        `--${boundary}--`,
+      ].join("\r\n")
+    : [`To: ${msg.to}`, `Subject: ${enc(msg.subject)}`, "MIME-Version: 1.0", "Content-Type: text/plain; charset=UTF-8", "", msg.text].join("\r\n");
+  return g<{ id: string }>(connectionId, "https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
+    method: "POST",
+    body: JSON.stringify({ raw: Buffer.from(raw).toString("base64url") }),
+  });
+}
+
 // ---- Calendar ----
 
 export type CalendarEventInput = {
@@ -172,8 +260,18 @@ export type CalendarEventInput = {
   location?: string;
   start: { dateTime?: string; date?: string; timeZone?: string };
   end: { dateTime?: string; date?: string; timeZone?: string };
-  // Our own id so a retry never creates a duplicate.
+  // Our own key so a retry (or a second copy of the system) never creates a duplicate.
   extendedProperties?: { private: Record<string, string> };
+};
+
+export type CalendarEvent = {
+  id: string;
+  summary?: string;
+  htmlLink: string;
+  status?: string;
+  start: { dateTime?: string; date?: string };
+  end: { dateTime?: string; date?: string };
+  location?: string;
 };
 
 export async function listCalendars(connectionId: string) {
@@ -184,12 +282,50 @@ export async function listCalendars(connectionId: string) {
   return r.items;
 }
 
+export async function getCalendar(connectionId: string, calendarId: string) {
+  return g<{ id: string; summary: string }>(connectionId, `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}`);
+}
+
+export async function createCalendar(connectionId: string, summary: string, timeZone: string, description: string) {
+  const cal = await g<{ id: string }>(connectionId, "https://www.googleapis.com/calendar/v3/calendars", {
+    method: "POST",
+    body: JSON.stringify({ summary, timeZone, description }),
+  });
+  // Orange, so it stands apart from his own events. Cosmetic: ignore failures.
+  try {
+    await g(connectionId, `https://www.googleapis.com/calendar/v3/users/me/calendarList/${encodeURIComponent(cal.id)}?colorRgbFormat=true`, {
+      method: "PATCH",
+      body: JSON.stringify({ backgroundColor: "#FF741F", foregroundColor: "#ffffff" }),
+    });
+  } catch {}
+  return cal;
+}
+
+export async function listEvents(connectionId: string, calendarId: string, timeMin: Date, timeMax: Date): Promise<CalendarEvent[]> {
+  const out: CalendarEvent[] = [];
+  let pageToken: string | undefined;
+  do {
+    const url = new URL(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events`);
+    url.searchParams.set("timeMin", timeMin.toISOString());
+    url.searchParams.set("timeMax", timeMax.toISOString());
+    url.searchParams.set("singleEvents", "true");
+    url.searchParams.set("orderBy", "startTime");
+    url.searchParams.set("maxResults", "250");
+    if (pageToken) url.searchParams.set("pageToken", pageToken);
+    const r = await g<{ items?: CalendarEvent[]; nextPageToken?: string }>(connectionId, url.toString());
+    out.push(...(r.items ?? []).filter((e) => e.status !== "cancelled"));
+    pageToken = r.nextPageToken;
+  } while (pageToken);
+  return out;
+}
+
 export async function findEventByKey(connectionId: string, calendarId: string, key: string) {
   const url = new URL(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events`);
   url.searchParams.set("privateExtendedProperty", `ebmKey=${key}`);
   url.searchParams.set("maxResults", "1");
-  const r = await g<{ items: { id: string; htmlLink: string }[] }>(connectionId, url.toString());
-  return r.items[0];
+  url.searchParams.set("showDeleted", "false");
+  const r = await g<{ items: CalendarEvent[] }>(connectionId, url.toString());
+  return r.items.find((e) => e.status !== "cancelled");
 }
 
 export async function createEvent(connectionId: string, calendarId: string, ev: CalendarEventInput) {
@@ -202,9 +338,10 @@ export async function createEvent(connectionId: string, calendarId: string, ev: 
 
 export async function deleteEvent(connectionId: string, calendarId: string, eventId: string) {
   const token = await accessToken(connectionId);
-  const res = await fetch(
+  const res = await fetchRetry(
     `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events/${eventId}`,
     { method: "DELETE", headers: { authorization: `Bearer ${token}` } },
+    "Calendar delete",
   );
   if (!res.ok && res.status !== 404 && res.status !== 410) throw new Error(`Calendar delete ${res.status}`);
 }
@@ -222,5 +359,3 @@ export async function createTask(connectionId: string, listId: string, task: { t
     body: JSON.stringify(task),
   });
 }
-
-export { updateSecret as _updateGoogleSecret };

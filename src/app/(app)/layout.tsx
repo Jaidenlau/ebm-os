@@ -18,9 +18,9 @@ export default async function AppLayout({ children }: { children: React.ReactNod
             <span className="text-orange-600">EBM</span> OS
           </Link>
           <nav className="flex items-center gap-5 text-sm">
-            <Link href="/" className="hover:text-orange-600">Inbox</Link>
+            <Link href="/" className="hover:text-orange-600">Calendar</Link>
+            <Link href="/money" className="hover:text-orange-600">Bills</Link>
             <Link href="/brief" className="hover:text-orange-600">Brief</Link>
-            <Link href="/calendar" className="hover:text-orange-600">Calendar</Link>
             <Link href="/status" className="hover:text-orange-600">Status</Link>
             <form action={logout}>
               <button className="text-neutral-500 hover:text-neutral-900">Sign out</button>

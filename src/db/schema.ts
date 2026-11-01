@@ -1,4 +1,4 @@
-import { pgTable, text, timestamp, integer, jsonb, boolean, uniqueIndex, index } from "drizzle-orm/pg-core";
+import { pgTable, text, timestamp, integer, jsonb, boolean, uniqueIndex, index, doublePrecision } from "drizzle-orm/pg-core";
 
 // Connected accounts: Google (per mailbox), Xero (per company), HHDM.
 export const connections = pgTable(
@@ -17,7 +17,8 @@ export const connections = pgTable(
   (t) => [index("connections_provider_idx").on(t.provider)],
 );
 
-// Every email we have looked at, so we never process the same one twice.
+// Ledger: EVERY email in the scanned mailbox gets a row. Nothing is processed off the books.
+// status: new -> done | retry (attempts < 3) | failed (gave up, alerted)
 export const emails = pgTable(
   "emails",
   {
@@ -29,14 +30,21 @@ export const emails = pgTable(
     receivedAt: timestamp("received_at", { withTimezone: true }).notNull(),
     snippet: text("snippet").default("").notNull(),
     attachments: jsonb("attachments").$type<{ id: string; name: string; mime: string; size: number }[]>().default([]).notNull(),
-    status: text("status").default("new").notNull(), // new | scanned | skipped | error
+    status: text("status").default("new").notNull(),
+    attempts: integer("attempts").default(0).notNull(),
     error: text("error"),
+    // What was found: ["schedule", "invoice", "possible_invoice"]
+    kinds: jsonb("kinds").$type<string[]>().default([]).notNull(),
+    // Anything we could not fully read (unsupported attachment, too large, truncated). Shown in the brief.
+    notes: jsonb("notes").$type<string[]>().default([]).notNull(),
     scannedAt: timestamp("scanned_at", { withTimezone: true }),
   },
   (t) => [index("emails_status_idx").on(t.status), index("emails_received_idx").on(t.receivedAt)],
 );
 
-// Schedule items pulled out of emails and PDFs. Earl confirms each one.
+// Dates found in email and documents.
+// status: new (found, not yet in calendar) | added | duplicate (already in his own calendar) |
+//         superseded (a newer version of the document replaced it) | removed (taken out by hand) | dryrun
 export const scheduleItems = pgTable(
   "schedule_items",
   {
@@ -49,22 +57,78 @@ export const scheduleItems = pgTable(
     endAt: timestamp("end_at", { withTimezone: true }),
     allDay: boolean("all_day").default(false).notNull(),
     timezone: text("timezone").notNull(),
+    endTimezone: text("end_timezone"),
     location: text("location"),
     notes: text("notes"),
-    // Exactly where this came from, so Earl can check in one tap.
-    sourceName: text("source_name").notNull(), // "email body" or attachment file name
-    sourceQuote: text("source_quote").notNull(), // verbatim text the item was read from
-    sourceLink: text("source_link").notNull(), // Gmail deep link
-    confidence: integer("confidence").notNull(), // 0-100
-    fingerprint: text("fingerprint").notNull(), // for de-duplication
-    status: text("status").default("pending").notNull(), // pending | confirmed | rejected
+    sourceName: text("source_name").notNull(),
+    sourceQuote: text("source_quote").notNull(),
+    dateQuote: text("date_quote"),
+    sourceLink: text("source_link").notNull(),
+    confidence: integer("confidence").notNull(),
+    fingerprint: text("fingerprint").notNull(),
+    family: text("family"), // same document across versions (V1, V2...): newest version wins
+    status: text("status").default("new").notNull(),
+    attempts: integer("attempts").default(0).notNull(),
+    lastError: text("last_error"),
     calendarEventId: text("calendar_event_id"),
     calendarId: text("calendar_id"),
+    duplicateOf: text("duplicate_of"),
     decidedAt: timestamp("decided_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => [uniqueIndex("schedule_items_fp_idx").on(t.fingerprint), index("schedule_items_status_idx").on(t.status)],
 );
+
+// Invoices, bills and payment requests: from email (read by AI) and from Xero (new bills).
+export const invoices = pgTable(
+  "invoices",
+  {
+    id: text("id").primaryKey(),
+    source: text("source").notNull(), // email | xero
+    emailId: text("email_id"),
+    xeroInvoiceId: text("xero_invoice_id"),
+    xeroTenant: text("xero_tenant"),
+    vendor: text("vendor").notNull(),
+    amount: doublePrecision("amount"), // null when we could not read a reliable amount
+    currency: text("currency"),
+    usdApprox: doublePrecision("usd_approx"),
+    invoiceNumber: text("invoice_number"),
+    issueDate: text("issue_date"), // YYYY-MM-DD as written
+    dueDate: text("due_date"),
+    billTo: text("bill_to"),
+    kind: text("kind").notNull(), // invoice | bill | payment_request | reminder | statement | receipt | quote
+    finalNotice: boolean("final_notice").default(false).notNull(),
+    verified: boolean("verified").default(false).notNull(), // amount found word-for-word in the document
+    entity: text("entity"), // which company it should go to (suggestion)
+    entityReason: text("entity_reason"),
+    quote: text("quote"),
+    sourceName: text("source_name"),
+    sourceLink: text("source_link"),
+    confidence: integer("confidence").default(0).notNull(),
+    fingerprint: text("fingerprint").notNull(),
+    xeroMatch: jsonb("xero_match").$type<{ tenant: string; invoiceId: string; status: string; number?: string } | null>(),
+    status: text("status").default("new").notNull(), // new | in_xero | not_in_xero | paid
+    alertedAt: timestamp("alerted_at", { withTimezone: true }),
+    receivedAt: timestamp("received_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [uniqueIndex("invoices_fp_idx").on(t.fingerprint), index("invoices_received_idx").on(t.receivedAt)],
+);
+
+// Small key/value store: watermarks, heartbeats, locks, calendar ids.
+export const settings = pgTable("settings", {
+  key: text("key").primaryKey(),
+  value: jsonb("value").$type<unknown>().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+// Every alert ever sent, keyed so the same alert is never sent twice.
+export const alerts = pgTable("alerts", {
+  key: text("key").primaryKey(),
+  to: text("to_addr").notNull(),
+  subject: text("subject").notNull(),
+  sentAt: timestamp("sent_at", { withTimezone: true }).defaultNow().notNull(),
+});
 
 // Simple audit log of everything the system did.
 export const activity = pgTable("activity", {

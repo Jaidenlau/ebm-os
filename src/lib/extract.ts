@@ -2,144 +2,269 @@ import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import { createHash } from "node:crypto";
 import { env } from "./env";
+import { quoteFound, checkEvidence, amountInText, familyKey, norm } from "./verify";
+import { recordUsage } from "./ai-usage";
 
-// Turns an email (body + attachments as text) into schedule items.
-// Every item must point at a verbatim quote from the source. We then CHECK that
-// the quote really exists in the source; items whose quote is not found are dropped.
-// This is what gives Earl "dead accuracy": nothing invented ever reaches him.
+export { quoteFound } from "./verify";
+
+// Reads one email (body + attachments as text) and reports:
+//   items:    dated commitments for the calendar
+//   invoices: anything asking for money (or confirming a payment)
+// Every claim must come with a word-for-word quote that we then CHECK against the document.
+// Items whose date or time is not backed by the quote are dropped. Invoices are never dropped:
+// if the amount can't be verified they are kept and marked unverified, so a bill can't vanish.
 
 export const ItemSchema = z.object({
-  title: z.string().min(3).max(120),
+  title: z.string().min(3).max(140),
   kind: z.enum(["session", "travel", "deadline", "meeting", "other"]),
-  start: z.string().describe("ISO 8601 local time, e.g. 2026-11-14T09:30 or 2026-11-14 for all-day"),
+  start: z.string().describe("Local wall-clock time 'YYYY-MM-DDTHH:MM', or 'YYYY-MM-DD' when no time is written"),
   end: z.string().nullable(),
   allDay: z.boolean(),
-  timezone: z.string().describe("IANA zone the times are written in, e.g. Europe/Madrid"),
+  timezone: z.string().describe("IANA zone the start time is written in, e.g. Europe/Rome"),
+  endTimezone: z.string().nullable().describe("Flights only: IANA zone of the arrival city"),
   location: z.string().nullable(),
-  notes: z.string().nullable(),
   sourceName: z.string().describe("'email body' or the attachment file name"),
-  sourceQuote: z.string().min(6).max(300).describe("Verbatim text copied from the source that states this item"),
+  sourceQuote: z.string().min(4).max(400).describe("Word-for-word line stating the item, including its time if one is written"),
+  dateQuote: z.string().nullable().describe("Word-for-word text stating the date (e.g. the timetable day heading)"),
   confidence: z.number().int().min(0).max(100),
 });
 export type Item = z.infer<typeof ItemSchema>;
 
-const OutputSchema = z.object({ items: z.array(ItemSchema), summary: z.string() });
+export const InvoiceSchema = z.object({
+  vendor: z.string().min(1).max(160),
+  amount: z.number().nullable(),
+  currency: z.string().nullable(),
+  amountQuote: z.string().nullable().describe("Word-for-word text showing the amount"),
+  invoiceNumber: z.string().nullable(),
+  issueDate: z.string().nullable(),
+  dueDate: z.string().nullable(),
+  billTo: z.string().nullable(),
+  kind: z.enum(["invoice", "bill", "payment_request", "reminder", "statement", "receipt", "quote"]),
+  finalNotice: z.boolean(),
+  sourceName: z.string(),
+  confidence: z.number().int().min(0).max(100),
+});
+export type Invoice = z.infer<typeof InvoiceSchema>;
 
-export type Source = { name: string; text: string };
+const OutputSchema = z.object({ items: z.array(ItemSchema), invoices: z.array(InvoiceSchema), summary: z.string() });
+const InvoiceOnlySchema = z.object({ invoices: z.array(InvoiceSchema) });
 
-const SYSTEM = `You read emails and attached documents for ${env.principal}, a racing driver and motorsport team principal, and pull out every dated commitment: race sessions, travel (flights, hotels, transfers), deadlines (entry, homologation, payment, document submission), meetings, and other fixed-time events.
+export type Source = { name: string; text: string; transcribed?: boolean };
 
-Rules:
-- Only output items that are explicitly written in the sources. Never guess a date or time.
-- Personal items are for ${env.principal} only: a flight, hotel, hire car or transfer booked for another named person is NOT an item. Shared items (session timetables, track schedules, deadlines, meetings, team-wide events) always count.
-- sourceQuote must be copied character-for-character from the source text (one contiguous span, up to 300 chars). It is checked by machine; if it does not match exactly the item is thrown away.
-- Dates: resolve relative dates from the email's sent date. If a year is missing, use the nearest future year.
-- Times: keep them in the timezone the document uses; set timezone to the IANA zone for the circuit or city (e.g. Barcelona -> Europe/Madrid, Suzuka -> Asia/Tokyo, Sepang -> Asia/Kuala_Lumpur, Bathurst -> Australia/Sydney). If the document has no times, make it allDay.
-- Skip routine meals (breakfast, lunch, coffee) and "drivers arrive" rows. Keep named functions (e.g. a sponsor dinner, an end-of-season dinner).
-- A session timetable row (e.g. "FP1 09:00-10:30") is one item each. A multi-day travel itinerary becomes one item per flight or hotel stay.
-- Do not output duplicates of the same event even if it appears in both the body and a PDF; prefer the PDF quote.
-- Title format: short and specific, e.g. "FP1 - Barcelona", "Flight SIN-BCN SQ378", "Hotel: Hilton Diagonal Mar (check-in)".
-- confidence: 90+ when date, time and meaning are unambiguous; lower when anything is inferred.
-- If there is nothing schedulable, return an empty list.`;
+export type FoundItem = Omit<Item, "dateQuote"> & { dateQuote: string | null; family: string | null };
+export type FoundInvoice = Invoice & { verified: boolean };
 
-export async function extractItems(input: {
-  subject: string;
-  from: string;
-  sentAt: Date;
-  sources: Source[];
-}): Promise<{ items: Item[]; dropped: { title: string; reason: string }[]; summary: string }> {
-  const client = new Anthropic({ apiKey: env.anthropicApiKey });
-  const corpus = input.sources
-    .map((s) => `===== SOURCE: ${s.name} =====\n${s.text.slice(0, 60_000)}`)
-    .join("\n\n");
+export const MIN_CONFIDENCE = 60;
+const SOURCE_CAP = 60_000;
+const TOTAL_CAP = 180_000;
 
-  const user = `Email subject: ${input.subject}
-From: ${input.from}
-Sent: ${input.sentAt.toISOString()}
+const SYSTEM = () => `You read one email, with its attachments, received by ${env.principal}, a racing driver who runs Earl Bamber Motorsport (EBM) and related companies. Report two things.
 
-${corpus}
+1. DATED COMMITMENTS (items): race sessions and track activity, travel (flights, hotels, transfers, hire cars), deadlines (entries, homologation, payments, documents), meetings, and other fixed-time events.
+- Only what is explicitly written. Never guess a date or a time.
+- Travel and personal bookings count only if they are for ${env.principal}. Shared items (session timetables, track schedules, deadlines, meetings, team events) always count.
+- sourceQuote: copy, character for character, the line that states the item, INCLUDING its time if a time is written. It is checked by machine.
+- dateQuote: copy, character for character, the text that states the item's date (for timetables, the day heading such as "Friday 6 November"). Checked by machine. If the date is inside sourceQuote, repeat that text.
+- start/end: local wall-clock "YYYY-MM-DDTHH:MM", or "YYYY-MM-DD" with allDay true when no time is written. Missing year: the next occurrence after the email date.
+- timezone: IANA zone for the place the times are written for (circuit or city), e.g. Monza Europe/Rome, Sepang Asia/Kuala_Lumpur, Bathurst Australia/Sydney, Daytona America/New_York. Flights: start in the departure city's zone, end at arrival local time, endTimezone the arrival city's zone.
+- One item per timetable row, per flight, per hotel stay (check-in date to check-out date as one all-day item).
+- Skip meals (breakfast, lunch, coffee) and "drivers arrive" rows. Keep named functions such as dinners with sponsors.
+- Ignore newsletters, marketing, webinars and promotions unless they contain a booking ${env.principal} has made.
+- Titles short and specific: "FP1 - Monza", "Flight LHR-LIN BA570", "Hotel de la Ville Monza".
+- confidence 90+ only when date, time and meaning are unambiguous.
 
-You must call the report_items tool exactly once with every item found (an empty list if none). Do not write prose.`;
+2. MONEY (invoices): every invoice, bill, payment request, payment reminder, statement with an amount due, final notice, quote, or receipt for a payment already made.
+- vendor: who is asking to be paid (the issuer), as written.
+- amount: the TOTAL payable including tax (for a statement, the amount due now). Never a subtotal. Null if no amount is written.
+- currency: ISO 4217 code. "$" alone: use the issuer's country if obvious, else USD.
+- amountQuote: copy, character for character, the text that shows that amount. Checked by machine.
+- invoiceNumber, issueDate and dueDate (YYYY-MM-DD) when written. "Due on receipt" means dueDate = issueDate.
+- billTo: the company or person it is addressed to, as written.
+- kind: invoice | bill | payment_request | reminder | statement | receipt | quote.
+- finalNotice: true if it says final notice, overdue, past due, legal action, suspension or collections.
+- One entry per distinct invoice; the same invoice attached twice is one entry.
 
-  const res = await client.messages.stream({
-    model: env.aiModel,
-    max_tokens: 32000,
-    system: SYSTEM,
-    tools: [{ name: "report_items", description: "Report every schedule item found.", input_schema: z.toJSONSchema(OutputSchema) as Anthropic.Tool["input_schema"] }],
-    tool_choice: { type: "auto" },
-    messages: [{ role: "user", content: user }],
-  }).finalMessage();
+Call the report tool once. Use empty lists when there is nothing.`;
+
+function client() {
+  return new Anthropic({ apiKey: env.anthropicApiKey, maxRetries: 4 });
+}
+
+function corpus(sources: Source[]): { text: string; truncated: boolean } {
+  let total = 0;
+  let truncated = false;
+  const parts: string[] = [];
+  for (const s of sources) {
+    let t = s.text;
+    if (t.length > SOURCE_CAP) { t = t.slice(0, SOURCE_CAP); truncated = true; }
+    if (total + t.length > TOTAL_CAP) { t = t.slice(0, Math.max(0, TOTAL_CAP - total)); truncated = true; }
+    total += t.length;
+    parts.push(`===== SOURCE: ${s.name} =====\n${t}`);
+  }
+  return { text: parts.join("\n\n"), truncated };
+}
+
+type AiOpts = { model?: string };
+
+async function callTool<T extends z.ZodType>(system: string, user: string, toolName: string, schema: T, opts: AiOpts = {}): Promise<z.infer<T>> {
+  const model = opts.model ?? env.aiModel;
+  const res = await client()
+    .messages.stream({
+      model,
+      max_tokens: 32000,
+      system,
+      tools: [{ name: toolName, description: "Report what you found.", input_schema: z.toJSONSchema(schema) as Anthropic.Tool["input_schema"] }],
+      tool_choice: { type: "auto" },
+      messages: [{ role: "user", content: user }],
+    })
+    .finalMessage();
+  recordUsage(model, res.usage);
   const call = res.content.find((c) => c.type === "tool_use");
   if (!call || call.type !== "tool_use") {
     const prose = res.content.map((c) => (c.type === "text" ? c.text : "")).join("").slice(0, 200);
-    throw new Error(`AI did not call report_items (stop: ${res.stop_reason}) ${prose}`);
+    throw new Error(`AI did not call ${toolName} (stop: ${res.stop_reason}) ${prose}`);
   }
-  const parsed = OutputSchema.safeParse(call.input);
+  const parsed = schema.safeParse(call.input);
   if (!parsed.success) throw new Error(`AI output did not match schema: ${parsed.error.message.slice(0, 300)}`);
-
-  const items: Item[] = [];
-  const dropped: { title: string; reason: string }[] = [];
-  for (const it of parsed.data.items) {
-    const src = input.sources.find((s) => s.name === it.sourceName) ?? input.sources[0];
-    if (!quoteFound(src.text, it.sourceQuote)) {
-      dropped.push({ title: it.title, reason: "quote not found in source" });
-      continue;
-    }
-    it.start = cleanLocal(it.start);
-    it.end = it.end ? cleanLocal(it.end) : null;
-    if (!validLocal(it.start)) {
-      dropped.push({ title: it.title, reason: `bad start ${it.start}` });
-      continue;
-    }
-    if (it.end && !validLocal(it.end)) it.end = null;
-    if (!validZone(it.timezone)) it.timezone = env.timezone;
-    if (toInstant(it.start, it.timezone).getTime() < input.sentAt.getTime() - 86_400_000 * 2) {
-      dropped.push({ title: it.title, reason: "already in the past" });
-      continue;
-    }
-    if (it.confidence < MIN_CONFIDENCE) {
-      dropped.push({ title: it.title, reason: `low confidence ${it.confidence}` });
-      continue;
-    }
-    items.push({ ...it, sourceName: src.name });
-  }
-  return { items, dropped, summary: parsed.data.summary };
+  return parsed.data;
 }
 
-export const MIN_CONFIDENCE = 60;
+function findSource(sources: Source[], preferred: string, quote: string | null): Source | null {
+  if (!quote) return sources.find((s) => s.name === preferred) ?? null;
+  const first = sources.find((s) => s.name === preferred);
+  if (first && quoteFound(first.text, quote)) return first;
+  return sources.find((s) => quoteFound(s.text, quote)) ?? null;
+}
+
+export function verifyItem(it: Item, sources: Source[], sentAt: Date, now = new Date()): { item?: FoundItem; dropped?: string } {
+  const src = findSource(sources, it.sourceName, it.sourceQuote);
+  if (!src) return { dropped: "quote not found in any source" };
+  let start = cleanLocal(it.start);
+  let end = it.end ? cleanLocal(it.end) : null;
+  if (!validLocal(start)) return { dropped: `bad start ${it.start}` };
+  if (end && !validLocal(end)) end = null;
+  let confidence = it.confidence;
+  let timezone = it.timezone;
+  if (!validZone(timezone)) { timezone = env.timezone; confidence = Math.min(confidence, 79); }
+  const endTimezone = it.endTimezone && validZone(it.endTimezone) ? it.endTimezone : null;
+
+  const dateQuoteFound = !!it.dateQuote && sources.some((s) => quoteFound(s.text, it.dateQuote!));
+  const ev = checkEvidence({ start, end, allDay: it.allDay || !start.includes("T"), quote: it.sourceQuote, dateQuote: it.dateQuote, dateQuoteFound });
+  if (!ev.ok) return { dropped: ev.reason };
+  let allDay = it.allDay || !start.includes("T");
+  if (ev.forceAllDay) {
+    allDay = true;
+    const sd = start.slice(0, 10);
+    const ed = end ? end.slice(0, 10) : null;
+    start = sd;
+    end = ed && ed !== sd ? ed : null;
+  }
+  if (ev.dropEnd) end = null;
+  if (allDay) { start = start.slice(0, 10); end = end ? end.slice(0, 10) : null; }
+  if (ev.capConfidence) confidence = Math.min(confidence, ev.capConfidence);
+  if (src.transcribed) confidence = Math.min(confidence, 85);
+
+  const startAt = toInstant(start, timezone);
+  const endAt = end ? toInstant(end, allDay ? timezone : endTimezone ?? timezone) : null;
+  if (startAt.getTime() < sentAt.getTime() - 2 * 86_400_000 || startAt.getTime() > sentAt.getTime() + 450 * 86_400_000) return { dropped: `date ${start} implausible for an email sent ${sentAt.toISOString().slice(0, 10)}` };
+  if ((endAt ?? startAt).getTime() < now.getTime() - 86_400_000) return { dropped: "already past" };
+  if (confidence < MIN_CONFIDENCE) return { dropped: `low confidence ${confidence}` };
+
+  return { item: { ...it, start, end, allDay, timezone, endTimezone, confidence, sourceName: src.name, dateQuote: dateQuoteFound ? it.dateQuote : null, family: familyKey(src.name) } };
+}
+
+export function verifyInvoice(inv: Invoice, sources: Source[]): FoundInvoice {
+  const src = findSource(sources, inv.sourceName, inv.amountQuote);
+  const quoteOk = !!inv.amountQuote && !!src;
+  const amountOk = inv.amount != null && !!inv.amountQuote && amountInText(inv.amount, inv.amountQuote);
+  const currency = inv.currency && /^[A-Za-z]{3}$/.test(inv.currency.trim()) ? inv.currency.trim().toUpperCase() : null;
+  const date = (d: string | null) => (d && /^\d{4}-\d{2}-\d{2}$/.test(d.trim()) && !Number.isNaN(Date.parse(d)) ? d.trim() : null);
+  return {
+    ...inv,
+    currency,
+    issueDate: date(inv.issueDate),
+    dueDate: date(inv.dueDate),
+    sourceName: src?.name ?? inv.sourceName,
+    verified: quoteOk && amountOk && !!currency,
+    confidence: quoteOk && amountOk ? inv.confidence : Math.min(inv.confidence, 50),
+  };
+}
+
+export async function extractEmail(input: { subject: string; from: string; sentAt: Date; sources: Source[] }, opts: AiOpts = {}) {
+  const { text, truncated } = corpus(input.sources);
+  const user = `Email subject: ${input.subject}\nFrom: ${input.from}\nSent: ${input.sentAt.toISOString()}\n\n${text}`;
+  const out = await callTool(SYSTEM(), user, "report", OutputSchema, opts);
+  const items: FoundItem[] = [];
+  const dropped: { title: string; reason: string }[] = [];
+  const seen = new Set<string>();
+  for (const it of out.items) {
+    const r = verifyItem(it, input.sources, input.sentAt);
+    if (r.item) {
+      const fp = fingerprint(r.item);
+      if (seen.has(fp)) continue;
+      seen.add(fp);
+      items.push(r.item);
+    } else dropped.push({ title: it.title, reason: r.dropped ?? "unknown" });
+  }
+  const invoices = dedupeInvoices(out.invoices.map((i) => verifyInvoice(i, input.sources)));
+  return { items, invoices, dropped, summary: out.summary, truncated };
+}
+
+// Second net: a focused pass used when the email looks like a bill but the first pass found none.
+export async function extractInvoicesOnly(input: { subject: string; from: string; sentAt: Date; sources: Source[] }, opts: AiOpts = {}) {
+  const { text } = corpus(input.sources);
+  const system = `You check emails received by ${env.principal} for anything asking for money: invoices, bills, payment requests, reminders, statements with an amount due, final notices, quotes, and receipts. Follow these rules: vendor is the issuer; amount is the total payable including tax (null if none written); currency ISO 4217; amountQuote copied character for character; dates YYYY-MM-DD; billTo as written; one entry per distinct invoice. Report an empty list if there is truly nothing about money owed or paid.`;
+  const out = await callTool(system, `Email subject: ${input.subject}\nFrom: ${input.from}\nSent: ${input.sentAt.toISOString()}\n\n${text}`, "report_money", InvoiceOnlySchema, opts);
+  return dedupeInvoices(out.invoices.map((i) => verifyInvoice(i, input.sources)));
+}
+
+function dedupeInvoices(list: FoundInvoice[]): FoundInvoice[] {
+  const out: FoundInvoice[] = [];
+  for (const i of list) {
+    const k = invoiceFingerprint(i);
+    if (!out.some((o) => invoiceFingerprint(o) === k)) out.push(i);
+  }
+  return out;
+}
+
+export function invoiceFingerprint(i: { vendor: string; amount: number | null; currency: string | null; invoiceNumber: string | null; kind?: string }): string {
+  const v = norm(i.vendor).replace(/[^a-z0-9]/g, "").slice(0, 24);
+  const n = (i.invoiceNumber ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  return createHash("sha1").update(`${v}|${i.amount ?? "?"}|${i.currency ?? "?"}|${n}|${i.kind === "receipt" ? "r" : ""}`).digest("hex").slice(0, 24);
+}
+
+// Same event from two emails collapses to one item.
+export function fingerprint(it: { title: string; start: string; kind: string }): string {
+  const t = norm(it.title).replace(/[^a-z0-9]+/g, " ").trim();
+  return createHash("sha1").update(`${it.kind}|${t}|${it.start.slice(0, 16)}`).digest("hex").slice(0, 20);
+}
 
 // "2026-11-05T09:00:00+01:00" or "...Z" -> "2026-11-05T09:00" (zone handled separately)
 export function cleanLocal(s: string): string {
   let t = s.trim().replace(/(\.\d+)?(Z|[+-]\d{2}:?\d{2})$/i, "");
   t = t.replace(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}):\d{2}$/, "$1");
-  if (/^\d{4}-\d{2}-\d{2}T00:00$/.test(t) === false && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(t)) return t;
   return t;
 }
 export function validLocal(s: string): boolean {
-  return /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?$/.test(s) && !Number.isNaN(Date.parse(s));
+  if (!/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?$/.test(s)) return false;
+  const [y, m, d] = s.slice(0, 10).split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
 }
 export function validZone(z: string): boolean {
-  try { new Intl.DateTimeFormat("en-US", { timeZone: z }); return true; } catch { return false; }
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: z });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
-// Whitespace-insensitive, case-insensitive containment check.
-export function quoteFound(source: string, quote: string): boolean {
-  const norm = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
-  return norm(source).includes(norm(quote));
-}
-
-// Same event from two emails should collapse to one pending item.
-export function fingerprint(it: Pick<Item, "title" | "start" | "kind">): string {
-  const t = it.title.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-  return createHash("sha1").update(`${it.kind}|${t}|${it.start.slice(0, 16)}`).digest("hex").slice(0, 20);
-}
-
-// Convert the AI's local ISO string + zone into a real instant.
+// Convert a local wall-clock string + zone into a real instant.
 export function toInstant(local: string, zone: string): Date {
   local = cleanLocal(local);
   if (/^\d{4}-\d{2}-\d{2}$/.test(local)) local += "T00:00";
   if (!validLocal(local)) throw new Error(`bad local time ${local}`);
-  // Find the UTC offset for that zone at that wall-clock time.
   const guess = new Date(local + "Z");
   const fmt = new Intl.DateTimeFormat("en-US", {
     timeZone: zone,
@@ -148,6 +273,5 @@ export function toInstant(local: string, zone: string): Date {
   });
   const parts = Object.fromEntries(fmt.formatToParts(guess).map((p) => [p.type, p.value]));
   const asIfUtc = Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour, +parts.minute, +parts.second);
-  const offset = asIfUtc - guess.getTime();
-  return new Date(guess.getTime() - offset);
+  return new Date(guess.getTime() - (asIfUtc - guess.getTime()));
 }

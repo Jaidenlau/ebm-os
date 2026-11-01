@@ -45,9 +45,12 @@ async function ensureSchema(db: DB) {
       try {
         await db.execute(sql.raw(stmt));
       } catch (e) {
-        // Already created by drizzle-kit migrate: fine, carry on.
-        const code = (e as { cause?: { code?: string } }).cause?.code ?? (e as { code?: string }).code;
-        if (code !== "42P07" && !/already exists/.test(String(e))) throw e;
+        // Already applied (by drizzle-kit, or by an earlier start that stopped half way): carry on.
+        const err = e as { code?: string; message?: string; cause?: { code?: string; message?: string } };
+        const code = err.cause?.code ?? err.code;
+        const text = `${err.message ?? ""} ${err.cause?.message ?? ""}`;
+        const alreadyThere = ["42P07", "42701", "42710", "42P06", "42723"].includes(code ?? "") || /already exists/i.test(text);
+        if (!alreadyThere) throw e;
       }
     }
     await db.execute(sql`insert into _migrations (name) values (${f})`);
