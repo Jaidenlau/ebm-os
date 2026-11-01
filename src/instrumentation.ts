@@ -13,5 +13,20 @@ export async function register() {
       console.error("[scheduler] scan failed:", (e as Error).message);
     }
   });
+  const { sendBrief } = await import("@/jobs/brief");
+  const { env } = await import("@/lib/env");
+  const to = process.env.BRIEF_TO;
+  const from = process.env.BRIEF_FROM;
+  if (to && from) {
+    new Cron(process.env.BRIEF_CRON ?? "0 7 * * *", { timezone: env.timezone, protect: true }, async () => {
+      try {
+        const b = await sendBrief(to, from);
+        console.log(`[scheduler] brief sent to ${to}: ${b.today.length} today, ${b.pending.count} pending`);
+      } catch (e) {
+        console.error("[scheduler] brief failed:", (e as Error).message);
+      }
+    });
+    console.log(`[scheduler] daily brief at 07:00 ${env.timezone} to ${to}`);
+  }
   console.log("[scheduler] inbox scan every 10 min");
 }
