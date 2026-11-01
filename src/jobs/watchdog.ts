@@ -5,6 +5,7 @@ import { getSetting } from "@/lib/settings";
 import { opsAlert } from "@/lib/alerts";
 import { scannedMailboxes } from "./ingest";
 import { isTokenOwner } from "@/connectors/xero";
+import { overdueAlerts } from "./invoices";
 
 // Watches the system itself. If anything stops working it says so, loudly, within 15 minutes:
 // scans stalled, a mailbox disconnected, Xero disconnected, emails or calendar entries failing,
@@ -48,13 +49,24 @@ export async function checkHealth(): Promise<Health> {
       }
     }
   }
+  // Alerts must be able to go out: who to, from which account, and did the last one actually send?
+  if (!process.env.ALERT_TO) crit("No one is set to receive bill alerts (ALERT_TO missing)");
   const from = process.env.BRIEF_FROM;
   if (!from) crit("No account is set to send alerts (BRIEF_FROM missing)");
-  else if (from.startsWith("google:")) {
+  else if (!from.startsWith("google:")) crit(`Alerts are set to send from "${from}", which is not a connected Google account`);
+  else {
     const s = conns.find((c) => c.id === from.toLowerCase());
     if (!s) crit("The account that sends alerts is not connected");
-    else if (s.lastError) crit(`Alert sender: ${s.lastError}`);
+    else {
+      if (s.lastError) crit(`Alert sender: ${s.lastError}`);
+      const exp = s.meta?.expiresAt as string | undefined;
+      if (exp && new Date(exp).getTime() - Date.now() < 2 * 86_400_000) crit(`Google access for the alert sender ${new Date(exp).getTime() < Date.now() ? "has expired" : "expires within 2 days"}: it must be reconnected`);
+    }
   }
+  const lastSend = await getSetting<{ ok: boolean; at: string; error?: string }>("alerts:lastSend");
+  if (lastSend && !lastSend.ok) crit(`The last alert email could not be sent (${lastSend.error ?? "unknown error"})`);
+  const late = await overdueAlerts();
+  if (late) crit(`${late} bill alert${late > 1 ? "s" : ""} should have gone out more than 10 minutes ago and haven't`);
   if (isTokenOwner()) {
     const x = conns.find((c) => c.id === "xero:auth");
     if (!x) problems.push("Xero is not connected");

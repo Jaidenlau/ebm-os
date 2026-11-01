@@ -212,3 +212,32 @@ DEFGE HIJ DHDDKLI MNFOH MFGEKOKMFIED`;
     expect(looksGarbled("Fattura n. 42 – Importo: € 1.234,56 – Scadenza: 30/11/2026")).toBe(false);
   });
 });
+
+import { weekdaysInText } from "./verify";
+describe("daylight saving and weekday headings", () => {
+  it("all-day and timed items on a clock-change day land on the right day and hour", () => {
+    expect(toInstant("2026-10-04", "Australia/Sydney").toISOString()).toBe("2026-10-03T14:00:00.000Z"); // midnight before the change
+    expect(ymdInZone(toInstant("2026-10-04", "Australia/Sydney"), "Australia/Sydney")).toBe("2026-10-04");
+    expect(toInstant("2026-10-04T09:00", "Australia/Sydney").toISOString()).toBe("2026-10-03T22:00:00.000Z"); // after: UTC+11
+    expect(toInstant("2026-10-03T23:00", "Australia/Sydney").toISOString()).toBe("2026-10-03T13:00:00.000Z"); // before: UTC+10
+    expect(toInstant("2026-03-08T03:30", "America/New_York").toISOString()).toBe("2026-03-08T07:30:00.000Z");
+    expect(toInstant("2026-09-27", "Pacific/Auckland").toISOString()).toBe("2026-09-26T12:00:00.000Z");
+  });
+  it("a weekday heading must match the date, and is marked (check)", () => {
+    expect(weekdaysInText("SATURDAY")).toEqual([6]);
+    expect(weekdaysInText("Sabato 5")).toEqual([6]);
+    const ok = checkEvidence({ start: "2026-12-05T10:00", end: null, allDay: false, quote: "Warm up 10:00", dateQuote: "SATURDAY", dateQuoteFound: true });
+    expect(ok).toMatchObject({ ok: true, capConfidence: 79 });
+    expect(checkEvidence({ start: "2026-12-04T10:00", end: null, allDay: false, quote: "Warm up 10:00", dateQuote: "SATURDAY", dateQuoteFound: true }).ok).toBe(false);
+  });
+  it("a time zone the AI made up keeps the day, shows the written time, and is marked (check)", () => {
+    const r = verifyItem(
+      { title: "FP1 - Monza", kind: "session", start: "2026-12-04T09:00", end: null, allDay: false, timezone: "Europe/Monza", endTimezone: null, location: null, sourceName: "email body", sourceQuote: "FP1 09:00", dateQuote: "Friday 4 December", confidence: 95 },
+      [{ name: "email body", text: "Friday 4 December\nFP1 09:00" }],
+      new Date("2026-11-01T00:00:00Z"),
+      new Date("2026-11-01T00:00:00Z"),
+    );
+    expect(r.item).toMatchObject({ title: "FP1 - Monza (09:00 local time)", start: "2026-12-04", allDay: true });
+    expect(r.item!.confidence).toBeLessThanOrEqual(79);
+  });
+});

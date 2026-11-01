@@ -1,3 +1,4 @@
+import { requireSession } from "@/lib/session";
 import { addedByEmail } from "@/jobs/views";
 import { removeItemAction, removeEmailAction, checkNowAction } from "./actions";
 import { fmtWhen } from "@/lib/format";
@@ -7,6 +8,7 @@ export const dynamic = "force-dynamic";
 const STATUS: Record<string, string> = { added: "", duplicate: "already in your calendar", new: "adding…", failed: "couldn't add" };
 
 export default async function AddedPage() {
+  await requireSession(); // every page checks the signed session itself, not only the layout
   const groups = await addedByEmail(14);
   return (
     <div className="space-y-6">

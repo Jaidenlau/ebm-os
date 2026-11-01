@@ -145,7 +145,16 @@ export function verifyItem(it: Item, sources: Source[], sentAt: Date, now = new 
   if (end && !validLocal(end)) end = null;
   let confidence = it.confidence;
   let timezone = it.timezone;
-  if (!validZone(timezone)) { timezone = env.timezone; confidence = Math.min(confidence, 79); }
+  let title = it.title;
+  if (!validZone(timezone)) {
+    // We don't know which clock the time is on: keep the day (that is certain), show the written time in
+    // the title, and mark it (check), rather than putting it in hours off.
+    timezone = env.timezone;
+    confidence = Math.min(confidence, 79);
+    if (start.includes("T")) title = `${title} (${start.slice(11, 16)} local time)`;
+    start = start.slice(0, 10);
+    end = end ? end.slice(0, 10) : null;
+  }
   const endTimezone = it.endTimezone && validZone(it.endTimezone) ? it.endTimezone : null;
 
   const dateQuoteFound = !!it.dateQuote && sources.some((s) => quoteFound(s.text, it.dateQuote!));
@@ -170,7 +179,7 @@ export function verifyItem(it: Item, sources: Source[], sentAt: Date, now = new 
   if ((endAt ?? startAt).getTime() < now.getTime() - 86_400_000) return { dropped: "already past" };
   if (confidence < MIN_CONFIDENCE) return { dropped: `low confidence ${confidence}` };
 
-  return { item: { ...it, start, end, allDay, timezone, endTimezone, confidence, sourceName: src.name, dateQuote: dateQuoteFound ? it.dateQuote : null, family: familyKey(src.name) } };
+  return { item: { ...it, title, start, end, allDay, timezone, endTimezone, confidence, sourceName: src.name, dateQuote: dateQuoteFound ? it.dateQuote : null, family: familyKey(src.name) } };
 }
 
 export function verifyInvoice(inv: Invoice, sources: Source[]): FoundInvoice {
@@ -265,13 +274,18 @@ export function toInstant(local: string, zone: string): Date {
   local = cleanLocal(local);
   if (/^\d{4}-\d{2}-\d{2}$/.test(local)) local += "T00:00";
   if (!validLocal(local)) throw new Error(`bad local time ${local}`);
-  const guess = new Date(local + "Z");
+  const wall = Date.parse(local + "Z"); // the wall-clock time, read as if it were UTC
   const fmt = new Intl.DateTimeFormat("en-US", {
     timeZone: zone,
     hourCycle: "h23",
     year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
   });
-  const parts = Object.fromEntries(fmt.formatToParts(guess).map((p) => [p.type, p.value]));
-  const asIfUtc = Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour, +parts.minute, +parts.second);
-  return new Date(guess.getTime() - (asIfUtc - guess.getTime()));
+  const offsetAt = (t: number) => {
+    const p = Object.fromEntries(fmt.formatToParts(new Date(t)).map((x) => [x.type, x.value]));
+    return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - t;
+  };
+  // Two passes: the offset must be the one in force AT the result, not at the first guess, or times
+  // near a daylight-saving change land an hour (or a day, for all-day items) off.
+  const first = wall - offsetAt(wall);
+  return new Date(wall - offsetAt(first));
 }

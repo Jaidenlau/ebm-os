@@ -1,3 +1,4 @@
+import { requireSession } from "@/lib/session";
 import { listConnections } from "@/connectors/vault";
 import { recentActivity } from "@/jobs/views";
 import { checkHealth } from "@/jobs/watchdog";
@@ -16,6 +17,7 @@ const ACTION: Record<string, (d: Record<string, unknown>) => string> = {
 };
 
 export default async function StatusPage() {
+  await requireSession(); // every page checks the signed session itself, not only the layout
   const health = await checkHealth();
   const conns = (await listConnections()).filter((c) => c.id !== "xero:auth");
   const acts = await recentActivity(30);

@@ -6,7 +6,7 @@ import * as google from "@/connectors/google";
 import { GoogleAuthError } from "@/connectors/google";
 import { readAttachment } from "@/lib/docs";
 import { extractEmail, extractInvoicesOnly, fingerprint, invoiceFingerprint, toInstant, type Source, type FoundItem, type FoundInvoice } from "@/lib/extract";
-import { isScannedMailbox, toUsd } from "@/lib/verify";
+import { isScannedMailbox, toUsd, norm, ymdInZone } from "@/lib/verify";
 import { getSetting, setSetting, withLease } from "@/lib/settings";
 import { opsAlert } from "@/lib/alerts";
 import { log } from "@/lib/activity";
@@ -21,6 +21,7 @@ import { AiServiceError, isAiServiceError } from "@/lib/ai-errors";
 // 5. Only one copy runs at a time (lease lock), so deploy overlaps can't double-process.
 
 const MAX_ATTEMPTS = 3;
+const LIST_MAX = 10_000;
 
 export { AiServiceError, isAiServiceError };
 const OVERLAP_MS = 2 * 3600_000;
@@ -66,9 +67,12 @@ async function ingestLocked(opts: { dryRun?: boolean; budgetMs?: number; windowQ
     if (opts.onlyMessageId) ids = [opts.onlyMessageId];
     else {
       const q = opts.windowQuery ?? `after:${Math.floor((wm - OVERLAP_MS) / 1000)}`;
-      ids = await google.listMessageIds(conn.id, `${q} -in:sent -in:drafts -in:chats`, 10_000);
+      ids = await google.listMessageIds(conn.id, `${q} -in:sent -in:drafts -in:chats`, LIST_MAX);
     }
     r.listed = ids.length;
+    // Gmail gave the newest LIST_MAX only: older ones exist that this run can't see. Hold the watermark and say so.
+    const capped = !opts.onlyMessageId && ids.length >= LIST_MAX;
+    if (capped && !opts.dryRun) await opsAlert("list-capped", "More emails waiting than one run can list", `${conn.label}: over ${LIST_MAX} emails in the window. The oldest are not being read; this needs a look.`);
 
     const db = await getDb();
     const known = new Map<string, { status: string; attempts: number }>();
@@ -116,7 +120,7 @@ async function ingestLocked(opts: { dryRun?: boolean; budgetMs?: number; windowQ
     const pending = await db.select({ n: sql<number>`count(*)::int` }).from(schema.emails).where(and(eq(schema.emails.connectionId, conn.id), inArray(schema.emails.status, ["new", "retry"])));
     // An email that could not even be fetched has no ledger row yet, so it is counted here: the watermark
     // must not move past it.
-    r.leftForNextRun = (stoppedEarly ? todo.length - r.processed - r.failed : 0) + (pending[0]?.n ?? 0) + unfetched;
+    r.leftForNextRun = (stoppedEarly ? todo.length - r.processed - r.failed : 0) + (pending[0]?.n ?? 0) + unfetched + (capped ? 1 : 0);
     // Move the watermark only when nothing in the window is still waiting.
     if (!opts.dryRun && !opts.onlyMessageId && !opts.windowQuery && r.leftForNextRun === 0) await setSetting(wmKey, runStart);
   }
@@ -234,7 +238,7 @@ export async function processParsed(conn: Connection, p: ParsedEmail, opts: { dr
       return { ok: true, items: ex.items.length, invoices: invoices.length };
     }
 
-    await saveItems(conn, id, sentAt, ex.items);
+    await saveItems(conn, { id, threadId: p.threadId, from, sentAt }, ex.items, { truncated: ex.truncated });
     await saveInvoices(id, sentAt, invoices);
     await db.update(schema.emails).set({ status: "done", error: null, kinds, notes, scannedAt: new Date() }).where(eq(schema.emails.id, id));
     await log("system", "scan.email", { emailId: id, subject, items: ex.items.length, invoices: invoices.length, dropped: ex.dropped.length });
@@ -256,7 +260,9 @@ export async function processParsed(conn: Connection, p: ParsedEmail, opts: { dr
   }
 }
 
-export async function saveItems(conn: Connection, emailId: string, sentAt: Date, items: FoundItem[]) {
+export type EmailRef = { id: string; threadId: string; from: string; sentAt: Date };
+
+export async function saveItems(conn: Connection, email: EmailRef, items: FoundItem[], opts: { truncated?: boolean } = {}) {
   const db = await getDb();
   for (const it of items) {
     const startAt = toInstant(it.start, it.timezone);
@@ -265,7 +271,7 @@ export async function saveItems(conn: Connection, emailId: string, sentAt: Date,
       .insert(schema.scheduleItems)
       .values({
         id: randomUUID(),
-        emailId,
+        emailId: email.id,
         connectionId: conn.id,
         title: it.title,
         kind: it.kind,
@@ -278,15 +284,35 @@ export async function saveItems(conn: Connection, emailId: string, sentAt: Date,
         sourceName: it.sourceName,
         sourceQuote: it.sourceQuote,
         dateQuote: it.dateQuote,
-        sourceLink: google.gmailLink(emailId),
+        sourceLink: google.gmailLink(email.id),
         confidence: it.confidence,
         fingerprint: fingerprint(it),
         family: it.family,
         status: "new",
       })
-      .onConflictDoNothing();
+      // The same date again. If an earlier version had replaced it (e.g. V3 moves a session back to its
+      // V1 time), bring it back; the version check below then settles which version wins.
+      .onConflictDoUpdate({
+        target: schema.scheduleItems.fingerprint,
+        set: {
+          status: sql`case when ${schema.scheduleItems.status} = 'to_remove' then 'added' else 'new' end`,
+          emailId: email.id,
+          sourceName: it.sourceName,
+          sourceQuote: it.sourceQuote,
+          sourceLink: google.gmailLink(email.id),
+          family: it.family,
+          lastError: null,
+        },
+        setWhere: sql`${schema.scheduleItems.status} in ('superseded', 'to_remove')`,
+      });
   }
-  await supersedeOlderVersions(emailId, sentAt, items);
+  await supersedeOlderVersions(conn, email, items, opts);
+}
+
+// "Monza Timetable V2.pdf" vs "...V1.pdf": a version number in the file name, if there is one.
+export function versionOf(name: string): number | null {
+  const m = name.toLowerCase().match(/\b(?:v|ver|version|rev|revision|issue)\s*\.?\s*(\d+(?:\.\d+)?)/);
+  return m ? Number(m[1]) : null;
 }
 
 // > 0 when version/date a is newer than b. Version numbers win when both documents have one and they differ.
@@ -295,49 +321,77 @@ export function compareVersions(va: number | null, ta: Date, vb: number | null, 
   return Math.sign(ta.getTime() - tb.getTime());
 }
 
-export function versionOf(name: string): number | null {
-  const m = name.toLowerCase().match(/\b(?:v|ver|version|rev|revision|issue)\s*\.?\s*(\d+(?:\.\d+)?)/);
-  return m ? Number(m[1]) : null;
+const FREE_MAIL = /^(gmail|googlemail|outlook|hotmail|live|yahoo|icloud|me|aol|proton|protonmail|gmx|qq|163)\./i;
+// Who sent it: the company domain, or the full address for personal mail (two Gmail users aren't one sender).
+export function senderKey(from: string): string | null {
+  const addr = from.match(/[A-Z0-9._%+-]+@([A-Z0-9.-]+\.[A-Z]{2,})/i);
+  if (!addr) return null;
+  return FREE_MAIL.test(addr[1]) ? addr[0].toLowerCase() : addr[1].toLowerCase();
 }
 
-// A newer version of the same document replaces the old one's dates in the calendar.
-// Dates that are identical in both versions are left alone.
-export async function supersedeOlderVersions(emailId: string, sentAt: Date, items: FoundItem[]) {
+const titleKey = (t: string) => norm(t).replace(/[^a-z0-9]+/g, " ").trim();
+
+// The item in `others` that is "the same entry" as `x`: same kind and same title, and if several
+// share the title, the one on the same day. None when it's not clear.
+function counterpart<T extends { kind: string; title: string; day: string }>(x: { kind: string; title: string; day: string }, others: T[]): T | null {
+  const same = others.filter((o) => o.kind === x.kind && titleKey(o.title) === titleKey(x.title));
+  if (same.length === 1) return same[0];
+  const sameDay = same.filter((o) => o.day === x.day);
+  return sameDay.length === 1 ? sameDay[0] : null;
+}
+
+// A newer version of the same document replaces the old one's dates. Deliberately careful, because a
+// wrong replacement deletes a real date from his calendar:
+// - only between versions of ONE document: same mailbox, and either the same email thread, or both
+//   files numbered (V1/V2, rev 3) from the same sender. Two unrelated "Itinerary.pdf" never touch.
+// - only entry for entry: an old date is replaced when the new version has the same entry (same title)
+//   at a different time. An entry missing from the new read is kept (it may just not have been read).
+// - nothing is replaced from a read that was cut short.
+export async function supersedeOlderVersions(conn: Connection, email: EmailRef, items: FoundItem[], opts: { truncated?: boolean } = {}) {
+  if (opts.truncated) return;
   const db = await getDb();
-  const families = new Map<string, { fps: Set<string>; version: number | null }>();
-  for (const it of items) {
-    if (!it.family) continue;
-    const f = families.get(it.family) ?? { fps: new Set(), version: versionOf(it.sourceName) };
-    f.fps.add(fingerprint(it));
-    families.set(it.family, f);
-  }
-  for (const [family, f] of families) {
-    const others = await db
-      .select({ id: schema.scheduleItems.id, fp: schema.scheduleItems.fingerprint, status: schema.scheduleItems.status, sourceName: schema.scheduleItems.sourceName, emailId: schema.scheduleItems.emailId, receivedAt: schema.emails.receivedAt })
+  const sender = senderKey(email.from);
+  const mine = items.map((it) => ({ kind: it.kind, title: it.title, day: it.start.slice(0, 10), fp: fingerprint(it), family: it.family, version: versionOf(it.sourceName) }));
+  for (const family of new Set(mine.map((m) => m.family).filter((f): f is string => !!f))) {
+    const cur = mine.filter((m) => m.family === family);
+    const version = cur[0].version;
+    const rows = await db
+      .select({ id: schema.scheduleItems.id, fp: schema.scheduleItems.fingerprint, status: schema.scheduleItems.status, kind: schema.scheduleItems.kind, title: schema.scheduleItems.title, startAt: schema.scheduleItems.startAt, timezone: schema.scheduleItems.timezone, sourceName: schema.scheduleItems.sourceName, emailId: schema.scheduleItems.emailId, receivedAt: schema.emails.receivedAt, threadId: schema.emails.threadId, from: schema.emails.from })
       .from(schema.scheduleItems)
       .innerJoin(schema.emails, eq(schema.emails.id, schema.scheduleItems.emailId))
-      .where(and(eq(schema.scheduleItems.family, family), ne(schema.scheduleItems.emailId, emailId), inArray(schema.scheduleItems.status, ["new", "added", "duplicate"])));
-    const newerFps = new Set<string>();
-    let newerExists = false;
-    for (const o of others) {
-      const c = compareVersions(f.version, sentAt, versionOf(o.sourceName), o.receivedAt);
-      if (c < 0) { newerExists = true; newerFps.add(o.fp); continue; }
-      if (c === 0 || f.fps.has(o.fp)) continue;
-      // This email is the newer version: the old version's changed dates come out.
-      await db
-        .update(schema.scheduleItems)
-        .set({ status: o.status === "added" ? "to_remove" : "superseded", lastError: `replaced by a newer version (${emailId})` })
-        .where(eq(schema.scheduleItems.id, o.id));
-    }
-    // This email is an OLDER version read after the newer one (a retry, or a backlog read newest first):
-    // its dates that the newer version changed must not go in.
-    if (newerExists) {
-      const stale = [...f.fps].filter((fp) => !newerFps.has(fp));
-      if (stale.length)
-        await db
-          .update(schema.scheduleItems)
-          .set({ status: "superseded", lastError: "an already-read newer version replaces it" })
-          .where(and(eq(schema.scheduleItems.emailId, emailId), inArray(schema.scheduleItems.fingerprint, stale), eq(schema.scheduleItems.status, "new")));
+      .where(and(eq(schema.scheduleItems.family, family), eq(schema.scheduleItems.connectionId, conn.id), ne(schema.scheduleItems.emailId, email.id), inArray(schema.scheduleItems.status, ["new", "added", "duplicate"])));
+    const byEmail = new Map<string, typeof rows>();
+    for (const r of rows) byEmail.set(r.emailId, [...(byEmail.get(r.emailId) ?? []), r]);
+    for (const group of byEmail.values()) {
+      const g0 = group[0];
+      const otherVersion = versionOf(g0.sourceName);
+      const related = (!!email.threadId && g0.threadId === email.threadId) || (version != null && otherVersion != null && !!sender && senderKey(g0.from) === sender);
+      if (!related) continue;
+      const c = compareVersions(version, email.sentAt, otherVersion, g0.receivedAt);
+      if (c === 0) continue;
+      const theirs = group.map((r) => ({ ...r, day: ymdInZone(r.startAt, r.timezone) }));
+      if (c > 0) {
+        // This email is the newer version: its entries replace the old ones that moved.
+        for (const o of theirs) {
+          const n = counterpart(o, cur);
+          if (!n || n.fp === o.fp) continue;
+          await db
+            .update(schema.scheduleItems)
+            .set({ status: o.status === "added" ? "to_remove" : "superseded", lastError: `replaced by a newer version (${email.id})` })
+            .where(eq(schema.scheduleItems.id, o.id));
+        }
+      } else {
+        // An OLDER version read after the newer one (a retry, or a backlog read newest first):
+        // its entries that the newer version moved must not go in.
+        for (const n of cur) {
+          const o = counterpart(n, theirs);
+          if (!o || o.fp === n.fp) continue;
+          await db
+            .update(schema.scheduleItems)
+            .set({ status: "superseded", lastError: "an already-read newer version replaces it" })
+            .where(and(eq(schema.scheduleItems.emailId, email.id), eq(schema.scheduleItems.fingerprint, n.fp), eq(schema.scheduleItems.status, "new")));
+        }
+      }
     }
   }
 }

@@ -1,3 +1,4 @@
+import { requireSession } from "@/lib/session";
 import { recentInvoices } from "@/jobs/invoices";
 
 export const dynamic = "force-dynamic";
@@ -7,6 +8,7 @@ const day = (ymd: string | null) => (ymd ? new Intl.DateTimeFormat("en-GB", { ti
 const XERO: Record<string, string> = { in_xero: "in Xero", not_in_xero: "not in Xero yet", new: "", paid: "paid" };
 
 export default async function MoneyPage() {
+  await requireSession(); // every page checks the signed session itself, not only the layout
   const list = (await recentInvoices(14)).filter((i) => i.kind !== "quote").reverse();
   return (
     <div className="space-y-5">

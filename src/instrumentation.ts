@@ -1,5 +1,5 @@
 // Runs once when the server starts and schedules everything:
-//   every 5 min   read new email -> calendar -> bill alerts
+//   every 5 min   read new email, bill alerts, calendar (each step on its own: one failing never blocks the others)
 //   every 30 min  new bills in Xero
 //   every 15 min  watchdog (emails Autoploy if anything has stopped working)
 //   03:15 daily   catch-up: re-list the last 3 days of email, process anything missed; Xero check
@@ -28,11 +28,23 @@ export async function register() {
     }
   };
 
+  const step = async (name: string, fn: () => Promise<unknown>) => {
+    try {
+      return await fn();
+    } catch (e) {
+      const msg = (e as Error).message;
+      console.error(`[${name}] failed:`, msg);
+      await opsAlert(`job:${name}`, `${name} failed`, msg.slice(0, 1000), true);
+      return { error: msg.slice(0, 200) };
+    }
+  };
+
+  // Alerts run straight after reading, before the calendar, so a calendar problem can never hold up a bill.
   const mailCycle = async () => {
-    const r = await ingest();
-    const cal = await syncCalendar();
-    const alerts = await processNewInvoices();
-    return { ingest: r, calendar: cal, alerts };
+    const r = await step("mail-read", () => ingest());
+    const alerts = await step("bill-alerts", () => processNewInvoices());
+    const cal = await step("calendar", () => syncCalendar());
+    return { ingest: r, alerts, calendar: cal };
   };
 
   new Cron("*/5 * * * *", { protect: true }, guard("mail", mailCycle));

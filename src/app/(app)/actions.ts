@@ -20,9 +20,10 @@ export async function removeEmailAction(formData: FormData) {
 
 export async function checkNowAction() {
   await requireSession();
-  await ingest({ budgetMs: 120_000 });
-  await syncCalendar();
-  await processNewInvoices();
+  // Each step on its own, so one failing never stops the others.
+  for (const fn of [() => ingest({ budgetMs: 120_000 }), () => processNewInvoices(), () => syncCalendar()]) {
+    await fn().catch((e) => console.error("[check-now]", (e as Error).message));
+  }
   revalidatePath("/");
   revalidatePath("/money");
 }

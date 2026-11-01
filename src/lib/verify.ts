@@ -117,6 +117,20 @@ export function dayMonthsInText(text: string): { d: number; m: number }[] {
 
 export type Evidence = { ok: boolean; reason?: string; forceAllDay?: boolean; dropEnd?: boolean; capConfidence?: number };
 
+// Weekday names written in the text (0 = Sunday), in the languages his documents come in.
+const WEEKDAYS: [RegExp, number][] = [
+  [/\b(sunday|sun|domenica|domingo|dimanche|sonntag)\b/i, 0],
+  [/\b(monday|mon|luned[iì]|lunes|lundi|montag)\b/i, 1],
+  [/\b(tuesday|tue|tues|marted[iì]|martes|mardi|dienstag)\b/i, 2],
+  [/\b(wednesday|wed|mercoled[iì]|mi[eé]rcoles|mercredi|mittwoch)\b/i, 3],
+  [/\b(thursday|thu|thur|thurs|gioved[iì]|jueves|jeudi|donnerstag)\b/i, 4],
+  [/\b(friday|fri|venerd[iì]|viernes|vendredi|freitag)\b/i, 5],
+  [/\b(saturday|sat|sabato|s[aá]bado|samedi|samstag)\b/i, 6],
+];
+export function weekdaysInText(text: string): number[] {
+  return WEEKDAYS.filter(([re]) => re.test(text)).map(([, n]) => n);
+}
+
 // Does the quoted text actually support the date and time we are about to put in the calendar?
 export function checkEvidence(input: {
   start: string; // local "YYYY-MM-DD" or "YYYY-MM-DDTHH:MM"
@@ -136,8 +150,12 @@ export function checkEvidence(input: {
   const cands = dayMonthsInText(dateText);
   if (cands.length) {
     if (!cands.some((c) => c.d === sd && c.m === sm)) return { ok: false, reason: `date ${sDate} not in "${dateText.slice(0, 60)}"` };
-  } else if (!input.dateQuote || !input.dateQuoteFound) {
-    res.capConfidence = 79; // the day came from context we could not check: show as (check)
+  } else {
+    // No day and month written where the date was quoted (e.g. a "SATURDAY" heading): the day came from
+    // context we could not check, so show it as (check). A weekday that contradicts the date is rejected.
+    const wd = weekdaysInText(dateText);
+    if (wd.length && !wd.includes(new Date(`${sDate}T12:00:00Z`).getUTCDay())) return { ok: false, reason: `${sDate} is not a ${dateText.slice(0, 30)}` };
+    res.capConfidence = 79;
   }
 
   // Time: must be written in the quote. No time written means all-day. Never invent a time.

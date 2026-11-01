@@ -79,7 +79,12 @@ export function findDuplicate(it: Pick<Item, "title" | "kind" | "startAt" | "all
   const flights = it.kind === "travel" ? flightNumbers(it.title) : [];
   for (const e of events) {
     const title = e.summary ?? "";
-    if (flights.length && flightNumbers(title).some((f) => flights.includes(f))) return e;
+    // Same flight number only counts on the same date (give or take a day): he flies the same routes often.
+    if (flights.length && flightNumbers(title).some((f) => flights.includes(f))) {
+      const when = e.start.dateTime ? new Date(e.start.dateTime).getTime() : e.start.date ? Date.parse(e.start.date + "T12:00:00Z") : NaN;
+      if (Math.abs(when - it.startAt.getTime()) <= 36 * 3600_000) return e;
+      continue;
+    }
     if (it.allDay) {
       if (e.start.date === ymdInZone(it.startAt, it.timezone) && similarity(it.title, title) >= 0.6) return e;
     } else if (e.start.dateTime) {
@@ -88,6 +93,12 @@ export function findDuplicate(it: Pick<Item, "title" | "kind" | "startAt" | "all
     }
   }
   return null;
+}
+
+// An item already in the EBM OS calendar, in the shape findDuplicate compares against.
+function asEvent(it: Item): google.CalendarEvent {
+  const start = it.allDay ? { date: ymdInZone(it.startAt, it.timezone) } : { dateTime: it.startAt.toISOString() };
+  return { id: it.calendarEventId ?? it.id, summary: it.title, start, htmlLink: `ebm-os:${it.id}` } as google.CalendarEvent;
 }
 
 export async function syncCalendar(): Promise<{ added: number; duplicates: number; removed: number; failed: number; skipped?: string }> {
@@ -121,10 +132,15 @@ async function syncLocked() {
     const minT = new Date(Math.min(...items.map((i) => i.startAt.getTime())) - 2 * 86_400_000);
     const maxT = new Date(Math.max(...items.map((i) => (i.endAt ?? i.startAt).getTime())) + 2 * 86_400_000);
     const own = await google.listEvents(conn.id, "primary", minT, maxT);
+    // What EBM OS already put in, as calendar-like entries, so two emails describing the same thing
+    // ("FP1 - Monza" and "Free Practice 1 - Monza") don't become two events.
+    const ours: google.CalendarEvent[] = (
+      await db.select().from(schema.scheduleItems).where(and(eq(schema.scheduleItems.connectionId, conn.id), eq(schema.scheduleItems.status, "added")))
+    ).map(asEvent);
 
     for (const it of items) {
       try {
-        const dup = findDuplicate(it, own);
+        const dup = findDuplicate(it, own) ?? findDuplicate(it, ours.filter((o) => o.id !== it.calendarEventId));
         if (dup) {
           await db.update(schema.scheduleItems).set({ status: "duplicate", duplicateOf: dup.htmlLink, decidedAt: new Date() }).where(eq(schema.scheduleItems.id, it.id));
           out.duplicates++;
@@ -133,6 +149,7 @@ async function syncLocked() {
         const existing = await google.findEventByKey(conn.id, calId, it.fingerprint);
         const ev = existing ?? (await google.createEvent(conn.id, calId, eventPayload(it, mails.get(it.emailId) ?? null)));
         await db.update(schema.scheduleItems).set({ status: "added", calendarEventId: ev.id, calendarId: calId, decidedAt: new Date(), lastError: null }).where(eq(schema.scheduleItems.id, it.id));
+        ours.push(asEvent({ ...it, calendarEventId: ev.id }));
         out.added++;
       } catch (e) {
         const attempts = it.attempts + 1;

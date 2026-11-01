@@ -51,6 +51,11 @@ describe("calendar event payloads", () => {
     expect(findDuplicate(it2, own)).not.toBeNull();
     expect(findDuplicate(it2, [{ ...own[0], summary: "Dentist" }])).toBeNull();
   });
+  it("the same flight number on another date is a different flight, not a duplicate", () => {
+    const it2 = { ...base, kind: "travel", title: "Flight LHR-LIN BA570", allDay: false, timezone: "Europe/London", startAt: toInstant("2026-11-04T10:30", "Europe/London") } as Item;
+    const lastWeek = [{ id: "x", htmlLink: "l", summary: "BA570 London to Milan", start: { dateTime: "2026-10-28T10:30:00Z" }, end: { dateTime: "2026-10-28T12:35:00Z" } }];
+    expect(findDuplicate(it2, lastWeek)).toBeNull();
+  });
 });
 
 const bill = (o: Record<string, unknown>) =>
