@@ -41,7 +41,14 @@ async function ensureSchema(db: DB) {
     if (done.has(f)) continue;
     const text = readFileSync(join(dir, f), "utf8");
     for (const stmt of text.split("--> statement-breakpoint")) {
-      if (stmt.trim()) await db.execute(sql.raw(stmt));
+      if (!stmt.trim()) continue;
+      try {
+        await db.execute(sql.raw(stmt));
+      } catch (e) {
+        // Already created by drizzle-kit migrate: fine, carry on.
+        const code = (e as { cause?: { code?: string } }).cause?.code ?? (e as { code?: string }).code;
+        if (code !== "42P07" && !/already exists/.test(String(e))) throw e;
+      }
     }
     await db.execute(sql`insert into _migrations (name) values (${f})`);
   }
