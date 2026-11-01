@@ -16,7 +16,9 @@ async function open(): Promise<DB> {
     const { drizzle } = await import("drizzle-orm/node-postgres");
     const { Pool } = await import("pg");
     const pool = new Pool({ connectionString: env.databaseUrl, max: 5 });
-    return drizzle(pool, { schema }) as unknown as DB;
+    const db = drizzle(pool, { schema }) as unknown as DB;
+    await ensureSchema(db);
+    return db;
   }
   const { drizzle } = await import("drizzle-orm/pglite");
   const { PGlite } = await import("@electric-sql/pglite");
@@ -26,7 +28,7 @@ async function open(): Promise<DB> {
   return db;
 }
 
-// For PGlite we create tables directly from the migration SQL so no extra tooling is needed locally.
+// Applies the SQL files in ./drizzle that have not been applied yet. Runs on every start, safe to repeat.
 async function ensureSchema(db: DB) {
   const { readFileSync, existsSync, readdirSync } = await import("node:fs");
   const { join } = await import("node:path");
