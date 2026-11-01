@@ -3,6 +3,7 @@ import { simpleParser } from "mailparser";
 import { pdfText } from "./pdf";
 import { looksGarbled, transcribe } from "./transcribe";
 import { htmlToText } from "@/connectors/google";
+import { isAiServiceError } from "./ai-errors";
 
 // Turns any attachment into text the extractor can read, or explains why it couldn't.
 // Nothing is dropped silently: every unreadable document produces a note that reaches the brief.
@@ -138,6 +139,8 @@ export async function readAttachment(buf: Buffer, name: string, mime: string, de
         return { docs: [], notes: [] }; // videos, zips, etc.
     }
   } catch (e) {
+    // The AI being down is not the document's fault: the whole email waits and is read again later.
+    if (isAiServiceError(e)) throw e;
     return { docs: [], notes: [`${name}: could not be read (${(e as Error).message.slice(0, 80)})`] };
   }
 }

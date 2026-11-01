@@ -11,6 +11,7 @@ import { getSetting, setSetting, withLease } from "@/lib/settings";
 import { opsAlert } from "@/lib/alerts";
 import { log } from "@/lib/activity";
 import { env } from "@/lib/env";
+import { AiServiceError, isAiServiceError } from "@/lib/ai-errors";
 
 // The ingest job. Guarantees:
 // 1. Only mailboxes on the SCAN_MAILBOXES allowlist are read (fail closed).
@@ -21,12 +22,7 @@ import { env } from "@/lib/env";
 
 const MAX_ATTEMPTS = 3;
 
-// Problems with the AI service itself (no credit, bad key, overloaded) are not the email's fault:
-// they must not use up the email's retries, and the whole run stops until the service is back.
-export class AiServiceError extends Error {}
-export function isAiServiceError(msg: string) {
-  return /credit balance is too low|invalid x-api-key|authentication_error|permission_error|overloaded_error|billing/i.test(msg);
-}
+export { AiServiceError, isAiServiceError };
 const OVERLAP_MS = 2 * 3600_000;
 
 export type IngestReport = { mailbox: string; listed: number; processed: number; failed: number; items: number; invoices: number; leftForNextRun: number }[];
@@ -95,16 +91,27 @@ async function ingestLocked(opts: { dryRun?: boolean; budgetMs?: number; windowQ
 
     let stoppedEarly = false;
     let unfetched = 0;
-    for (const id of todo) {
-      if (Date.now() - started > budget) { stoppedEarly = true; break; }
-      const res = await processMessage(conn, id, { dryRun: opts.dryRun }).catch(async (e) => {
-        if (e instanceof GoogleAuthError || e instanceof AiServiceError) throw e; // stop the run; the watchdog shouts
-        const msg = (e as Error).message;
-        if (!opts.dryRun && !(await noteFetchFailure(conn, id, msg))) unfetched++;
-        return { ok: false as const, error: msg };
-      });
-      if (res.ok) { r.processed++; r.items += res.items; r.invoices += res.invoices; }
-      else { r.failed++; console.error(`[ingest] ${conn.label} ${id} failed: ${res.error}`); }
+    const gaveUp: string[] = [];
+    try {
+      for (const id of todo) {
+        if (Date.now() - started > budget) { stoppedEarly = true; break; }
+        const res: ProcessResult = await processMessage(conn, id, { dryRun: opts.dryRun }).catch(async (e) => {
+          if (e instanceof GoogleAuthError || isAiServiceError(e)) throw e; // stop the run; the watchdog shouts
+          const msg = (e as Error).message;
+          const recorded = !opts.dryRun && (await noteFetchFailure(conn, id, msg));
+          if (!opts.dryRun && !recorded) unfetched++;
+          return { ok: false as const, error: msg, gaveUp: recorded ? `(could not be fetched from Gmail): ${msg.slice(0, 120)}\n  ${google.gmailLink(id)}` : undefined };
+        });
+        if (res.ok) { r.processed++; r.items += res.items; r.invoices += res.invoices; }
+        else {
+          r.failed++;
+          console.error(`[ingest] ${conn.label} ${id} failed: ${res.error}`);
+          if (res.gaveUp) gaveUp.push(res.gaveUp);
+        }
+      }
+    } finally {
+      // One message per hour listing every email given up on, never one email per failure.
+      if (gaveUp.length) await opsAlert("emails-failed", `Could not read ${gaveUp.length} email${gaveUp.length > 1 ? "s" : ""}`, `Each was tried ${MAX_ATTEMPTS} times. Open them and check by hand:\n\n- ${gaveUp.slice(0, 20).join("\n- ")}`, true);
     }
     const pending = await db.select({ n: sql<number>`count(*)::int` }).from(schema.emails).where(and(eq(schema.emails.connectionId, conn.id), inArray(schema.emails.status, ["new", "retry"])));
     // An email that could not even be fetched has no ledger row yet, so it is counted here: the watermark
@@ -133,7 +140,6 @@ async function noteFetchFailure(conn: Connection, id: string, msg: string): Prom
     .values({ id, connectionId: conn.id, threadId: "", from: "", subject: "(could not be fetched from Gmail)", receivedAt: new Date(), status: "failed", attempts: n, error: msg.slice(0, 500) })
     .onConflictDoUpdate({ target: schema.emails.id, set: { status: "failed", attempts: n, error: msg.slice(0, 500) } });
   await setSetting(key, null);
-  await opsAlert(`email-failed:${id}`, "Could not fetch an email from Gmail", `Tried ${n} times. Last error: ${msg.slice(0, 300)}\n${google.gmailLink(id)}`);
   return true;
 }
 
@@ -185,7 +191,9 @@ export async function processMessage(conn: Connection, id: string, opts: { dryRu
   );
 }
 
-export async function processParsed(conn: Connection, p: ParsedEmail, opts: { dryRun?: boolean } = {}): Promise<{ ok: true; items: number; invoices: number } | { ok: false; error: string }> {
+export type ProcessResult = { ok: true; items: number; invoices: number } | { ok: false; error: string; gaveUp?: string };
+
+export async function processParsed(conn: Connection, p: ParsedEmail, opts: { dryRun?: boolean } = {}): Promise<ProcessResult> {
   const db = await getDb();
   const { id, subject, from, sentAt, text } = p;
   const attachments = p.files.map(({ id: aid, name, mime, size }) => ({ id: aid, name, mime, size }));
@@ -234,7 +242,7 @@ export async function processParsed(conn: Connection, p: ParsedEmail, opts: { dr
   } catch (e) {
     if (e instanceof GoogleAuthError) throw e;
     const msg = (e as Error).message;
-    if (isAiServiceError(msg)) {
+    if (isAiServiceError(e)) {
       if (!opts.dryRun) {
         await db.update(schema.emails).set({ attempts: attempts - 1, status: "new", error: msg.slice(0, 300) }).where(eq(schema.emails.id, id));
         if (!(await getSetting("ai:down"))) await setSetting("ai:down", { since: new Date().toISOString(), reason: msg.slice(0, 200) });
@@ -242,14 +250,9 @@ export async function processParsed(conn: Connection, p: ParsedEmail, opts: { dr
       }
       throw new AiServiceError(msg);
     }
-    if (!opts.dryRun) {
-      const final = attempts >= MAX_ATTEMPTS;
-      await db.update(schema.emails).set({ status: final ? "failed" : "retry", error: msg.slice(0, 500) }).where(eq(schema.emails.id, id));
-      if (final) {
-        await opsAlert(`email-failed:${id}`, `Could not read an email: ${subject.slice(0, 60)}`, `From: ${from}\nSubject: ${subject}\nTried ${attempts} times. Last error: ${msg.slice(0, 300)}\n${google.gmailLink(id)}`);
-      }
-    }
-    return { ok: false, error: msg };
+    const final = !opts.dryRun && attempts >= MAX_ATTEMPTS;
+    if (!opts.dryRun) await db.update(schema.emails).set({ status: final ? "failed" : "retry", error: msg.slice(0, 500) }).where(eq(schema.emails.id, id));
+    return { ok: false, error: msg, gaveUp: final ? `${subject.slice(0, 80)} (from ${from.slice(0, 60)}): ${msg.slice(0, 120)}\n  ${google.gmailLink(id)}` : undefined };
   }
 }
 

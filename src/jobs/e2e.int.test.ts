@@ -64,6 +64,18 @@ vi.mock("@/connectors/google", async () => {
   };
 });
 
+const tx = vi.hoisted(() => ({ fail: null as Error | null }));
+vi.mock("@/lib/transcribe", async () => {
+  const real = await vi.importActual<typeof import("@/lib/transcribe")>("@/lib/transcribe");
+  return {
+    ...real,
+    transcribe: vi.fn(async () => {
+      if (tx.fail) throw tx.fail;
+      return "Scanned invoice text";
+    }),
+  };
+});
+
 vi.mock("@/connectors/vault", async () => {
   const real = await vi.importActual<typeof import("@/connectors/vault")>("@/connectors/vault");
   return { ...real, listConnections: vi.fn(async () => [{ id: CONN_ID, provider: "google", label: MAILBOX, meta: {}, lastOkAt: null, lastError: null }]) };
@@ -133,6 +145,7 @@ async function wipe() {
   mail.messages.clear();
   mail.list.length = 0;
   mail.fail.clear();
+  tx.fail = null;
 }
 
 // ---- tests ----------------------------------------------------------------------------------
@@ -206,15 +219,41 @@ describe.skipIf(!process.env.INTEGRATION)("end to end", () => {
     expect((await emailRow("e2e-credit")).status).toBe("done");
   });
 
-  it("an email that keeps failing is retried 3 times, then Autoploy is alerted", async () => {
+  it("an email that keeps failing is retried 3 times, then Autoploy gets one summary", async () => {
     const boom = new Error("AI output did not match schema");
     ai.script.set("Broken", [boom, boom, boom]);
-    const p = parsed("e2e-broken", "Broken", "some text");
+    gmail("e2e-broken", "Broken", "some text");
+    mail.list.push("e2e-broken");
     for (const want of ["retry", "retry", "failed"]) {
-      await processParsed(CONN, p);
+      await ingest();
       expect((await emailRow("e2e-broken")).status).toBe(want);
     }
-    expect(mail.sent.filter((m) => m.to === "ops@example.invalid" && m.subject.includes("Could not read an email"))).toHaveLength(1);
+    const ops = mail.sent.filter((m) => m.to === "ops@example.invalid" && m.subject.includes("Could not read 1 email"));
+    expect(ops).toHaveLength(1);
+    expect(ops[0].text).toContain("Broken");
+  });
+
+  it("rate limits and outages from the AI never use up an email's retries", async () => {
+    const Anthropic = (await import("@anthropic-ai/sdk")).default;
+    const limited = Anthropic.APIError.generate(429, { type: "error", error: { type: "rate_limit_error", message: "slow down" } }, "slow down", new Headers());
+    ai.script.set("Busy", [limited, limited, limited, limited, { items: [], invoices: [] }]);
+    gmail("e2e-busy", "Busy", "hello");
+    mail.list.push("e2e-busy");
+    for (let i = 0; i < 4; i++) await ingest();
+    expect((await emailRow("e2e-busy")).status).toBe("new");
+    expect((await emailRow("e2e-busy")).attempts).toBe(0);
+    await ingest();
+    expect((await emailRow("e2e-busy")).status).toBe("done");
+  });
+
+  it("if the AI is down while reading a scanned bill, the email waits instead of being marked done without it", async () => {
+    tx.fail = new Error('529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}');
+    const p = { ...parsed("e2e-scan", "Scanned bill", "See attached"), files: [{ id: "a1", name: "scan.jpg", mime: "image/jpeg", size: 70_000, load: async () => Buffer.alloc(70_000, 1) }] };
+    await expect(processParsed(CONN, p)).rejects.toBeInstanceOf(AiServiceError);
+    expect((await emailRow("e2e-scan")).status).toBe("new");
+    tx.fail = null;
+    expect((await processParsed(CONN, p)).ok).toBe(true);
+    expect((await emailRow("e2e-scan")).status).toBe("done");
   });
 
   it("ingest reads newest first, and an email Gmail keeps refusing holds the watermark until it is recorded", async () => {
@@ -234,7 +273,9 @@ describe.skipIf(!process.env.INTEGRATION)("end to end", () => {
     expect(await getSetting(wm)).toBeNull();
     const r3 = await ingest(); // third failure: written to the ledger as failed and alerted
     expect((await emailRow("e2e-n2")).status).toBe("failed");
-    expect(mail.sent.filter((m) => m.subject.includes("Could not fetch an email"))).toHaveLength(1);
+    const ops = mail.sent.filter((m) => m.subject.includes("Could not read 1 email"));
+    expect(ops).toHaveLength(1);
+    expect(ops[0].text).toContain("could not be fetched from Gmail");
     expect(r3?.[0].leftForNextRun).toBe(0);
     expect(await getSetting(wm)).not.toBeNull();
     expect(await getSetting("ingest:lastOk")).not.toBeNull();
