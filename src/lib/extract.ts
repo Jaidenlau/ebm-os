@@ -2,7 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import { createHash } from "node:crypto";
 import { env } from "./env";
-import { quoteFound, checkEvidence, amountInText, familyKey, norm } from "./verify";
+import { quoteFound, checkEvidence, amountInText, familyKey, norm, normalizeCurrency } from "./verify";
 import { recordUsage } from "./ai-usage";
 
 export { quoteFound } from "./verify";
@@ -177,7 +177,7 @@ export function verifyInvoice(inv: Invoice, sources: Source[]): FoundInvoice {
   const src = findSource(sources, inv.sourceName, inv.amountQuote);
   const quoteOk = !!inv.amountQuote && !!src;
   const amountOk = inv.amount != null && !!inv.amountQuote && amountInText(inv.amount, inv.amountQuote);
-  const currency = inv.currency && /^[A-Za-z]{3}$/.test(inv.currency.trim()) ? inv.currency.trim().toUpperCase() : null;
+  const currency = normalizeCurrency(inv.currency);
   const date = (d: string | null) => (d && /^\d{4}-\d{2}-\d{2}$/.test(d.trim()) && !Number.isNaN(Date.parse(d)) ? d.trim() : null);
   return {
     ...inv,

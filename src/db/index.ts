@@ -53,7 +53,7 @@ async function ensureSchema(db: DB) {
         if (!alreadyThere) throw e;
       }
     }
-    await db.execute(sql`insert into _migrations (name) values (${f})`);
+    await db.execute(sql`insert into _migrations (name) values (${f}) on conflict do nothing`); // two starts at once: both fine
   }
 }
 

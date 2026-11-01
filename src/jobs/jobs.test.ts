@@ -6,7 +6,8 @@ beforeAll(() => {
 });
 
 import { eventPayload, findDuplicate } from "./calendar";
-import { shouldAlert, alertText } from "./invoices";
+import { shouldAlert, alertText, rankOf, sameBill } from "./invoices";
+import { normalizeCurrency, toUsd } from "@/lib/verify";
 import { invoiceSignals } from "./ingest";
 import { toInstant } from "@/lib/extract";
 
@@ -53,12 +54,28 @@ describe("calendar event payloads", () => {
 });
 
 const bill = (o: Record<string, unknown>) =>
-  ({ kind: "invoice", usdApprox: 500, finalNotice: false, dueDate: null, receivedAt: new Date("2026-11-01T09:00:00Z"), amount: 500, ...o }) as Parameters<typeof shouldAlert>[0];
+  ({ kind: "invoice", usdApprox: 500, currency: "USD", finalNotice: false, dueDate: null, receivedAt: new Date("2026-11-01T09:00:00Z"), amount: 500, ...o }) as Parameters<typeof shouldAlert>[0];
 const now = new Date("2026-11-01T10:00:00Z");
 
 describe("instant alerts", () => {
   it("$500k invoice alerts immediately", () => {
-    expect(shouldAlert(bill({ usdApprox: 500000, amount: 500000 }), now)).toEqual({ yes: true, why: "large amount" });
+    expect(shouldAlert(bill({ usdApprox: 500000, amount: 500000 }), now)).toEqual({ yes: true, why: "large" });
+  });
+  it("a final notice for a bill already alerted as large alerts again; another reminder doesn't", () => {
+    const d = shouldAlert(bill({ usdApprox: 500000, amount: 500000, finalNotice: true }), now);
+    expect(d.why).toBe("final");
+    expect(rankOf(d.why) > rankOf("large")).toBe(true);
+    expect(rankOf("final") > rankOf("final")).toBe(false);
+    expect(rankOf("large") > rankOf("baseline")).toBe(false);
+  });
+  it("a bill in a currency we can't price alerts instead of passing as small", () => {
+    expect(toUsd(50000, "BHD")! > 100000).toBe(true);
+    expect(shouldAlert(bill({ amount: 50000, currency: "XYZ", usdApprox: null }), now)).toEqual({ yes: true, why: "currency" });
+  });
+  it("read late after an outage still alerts; the 30-day backfill doesn't", () => {
+    const createdAt = new Date("2026-11-01T09:30:00Z");
+    expect(shouldAlert(bill({ usdApprox: 500000, receivedAt: new Date("2026-10-29T09:00:00Z"), createdAt }), now).yes).toBe(true);
+    expect(shouldAlert(bill({ usdApprox: 500000, receivedAt: new Date("2026-10-10T09:00:00Z"), createdAt }), now).yes).toBe(false);
   });
   it("small bill due in 2 days alerts; small bill due in 3 weeks doesn't", () => {
     expect(shouldAlert(bill({ dueDate: "2026-11-03" }), now).yes).toBe(true);
@@ -78,6 +95,23 @@ describe("instant alerts", () => {
     const t = alertText({ vendor: "Apex Logistics Ltd", amount: 500000, currency: "USD", dueDate: "2026-11-03", finalNotice: false, source: "email", verified: true, kind: "invoice", entity: "EBM Asia", entityReason: "addressed to Earl Bamber Motorsport Asia", billTo: null, xeroTenant: null, sourceLink: "https://mail" } as Parameters<typeof alertText>[0]);
     expect(t.subject).toBe("Bill: Apex Logistics Ltd, USD 500,000, due Tue 3 Nov");
     expect(t.text).toContain("EBM Asia");
+  });
+});
+
+describe("same bill or not", () => {
+  const b = (o: Record<string, unknown>) => ({ vendor: "Apex Leasing", amount: 120000, currency: "USD", invoiceNumber: null, issueDate: null, receivedAt: new Date("2026-10-01T00:00:00Z"), ...o }) as Parameters<typeof sameBill>[0];
+  it("monthly bills for the same amount are different bills", () => {
+    expect(sameBill(b({}), b({ receivedAt: new Date("2026-11-01T00:00:00Z") }))).toBe(false);
+    expect(sameBill(b({ invoiceNumber: "A-101" }), b({ invoiceNumber: "A-102", receivedAt: new Date("2026-10-02T00:00:00Z") }))).toBe(false);
+  });
+  it("the same invoice by number, or same amount and currency within days, is one bill", () => {
+    expect(sameBill(b({ invoiceNumber: "INV 55" }), b({ invoiceNumber: "inv-55", amount: 1 }))).toBe(true);
+    expect(sameBill(b({}), b({ receivedAt: new Date("2026-10-03T00:00:00Z") }))).toBe(true);
+    expect(sameBill(b({}), b({ currency: "EUR" }))).toBe(false);
+  });
+  it("currency symbols are understood", () => {
+    expect(["$", "US$", "A$", "RMB", "€", "£", "HK$", "eur"].map(normalizeCurrency)).toEqual(["USD", "USD", "AUD", "CNY", "EUR", "GBP", "HKD", "EUR"]);
+    expect(normalizeCurrency("dollars")).toBeNull();
   });
 });
 

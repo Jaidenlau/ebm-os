@@ -20,27 +20,46 @@ export function alertThresholdUsd() {
   return Number(process.env.INVOICE_ALERT_USD ?? 10_000);
 }
 
-// Pure: does this bill deserve an instant alert?
-export function shouldAlert(inv: Pick<Inv, "kind" | "usdApprox" | "finalNotice" | "dueDate" | "receivedAt" | "amount">, now = new Date()): { yes: boolean; why: string } {
+// Alert reasons, weakest to strongest. A bill is alerted again only if it gets MORE urgent
+// (e.g. a final notice for a bill first seen as a normal invoice). baseline/twin rows never alert.
+export const REASON_RANK: Record<string, number> = { unreadable: 1, currency: 1, large: 2, due: 3, final: 4, twin: 9, baseline: 9 };
+export const rankOf = (r: string | null | undefined) => (r ? REASON_RANK[r] ?? 0 : 0);
+
+// Pure: does this bill deserve an instant alert, and why?
+// It is considered while fresh: seen in an email in the last 48h, or read for the first time in the
+// last 48h (a late read after an outage) when it arrived within the last 7 days.
+export function shouldAlert(
+  inv: Pick<Inv, "kind" | "usdApprox" | "finalNotice" | "dueDate" | "receivedAt" | "amount" | "currency"> & { createdAt?: Date; lastSeenAt?: Date | null },
+  now = new Date(),
+): { yes: boolean; why: string } {
   if (!OWED.has(inv.kind)) return { yes: false, why: "not a request to pay" };
-  if (inv.receivedAt.getTime() < now.getTime() - 48 * 3600_000) return { yes: false, why: "older than 48h" };
-  if (inv.finalNotice) return { yes: true, why: "final notice" };
-  if (inv.usdApprox != null && inv.usdApprox >= alertThresholdUsd()) return { yes: true, why: "large amount" };
+  const h48 = now.getTime() - 48 * 3600_000;
+  const seen = (inv.lastSeenAt ?? inv.receivedAt).getTime();
+  const lateRead = (inv.createdAt?.getTime() ?? 0) >= h48 && inv.receivedAt.getTime() >= now.getTime() - 7 * 86_400_000;
+  if (seen < h48 && !lateRead) return { yes: false, why: "older than 48h" };
+  if (inv.finalNotice) return { yes: true, why: "final" };
   const today = ymdInZone(now, env.timezone);
-  if (inv.dueDate && inv.dueDate <= addDaysYmd(today, 3)) return { yes: true, why: "due within 3 days" };
-  if (inv.amount == null) return { yes: true, why: "amount could not be read" };
+  if (inv.dueDate && inv.dueDate <= addDaysYmd(today, 3)) return { yes: true, why: "due" };
+  if (inv.usdApprox != null && inv.usdApprox >= alertThresholdUsd()) return { yes: true, why: "large" };
+  if (inv.amount == null) return { yes: true, why: "unreadable" };
+  if (inv.usdApprox == null) return { yes: true, why: "currency" }; // can't tell how big it is: say so
   return { yes: false, why: "small and not urgent" };
 }
 
 const money = (n: number | null, c: string | null) => (n == null ? "an amount I couldn't read" : `${c ?? ""} ${n.toLocaleString("en-GB", { maximumFractionDigits: 2 })}`.trim());
 const shortDate = (ymd: string) => new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" }).format(new Date(ymd + "T12:00:00Z"));
 
-export function alertText(inv: Inv): { subject: string; text: string } {
+export function alertText(inv: Inv, why = ""): { subject: string; text: string } {
   const due = inv.dueDate ? `, due ${shortDate(inv.dueDate)}` : "";
-  const subject = `${inv.finalNotice ? "FINAL NOTICE: " : "Bill: "}${inv.vendor}, ${money(inv.amount, inv.currency)}${due}`;
+  const subject = `${inv.finalNotice ? "FINAL NOTICE: " : why === "due" ? "Bill due soon: " : "Bill: "}${inv.vendor}, ${money(inv.amount, inv.currency)}${due}`;
   const where = inv.source === "xero" ? `It was just added to ${inv.xeroTenant ?? "Xero"} in Xero.` : `It came in by email.`;
   const to = inv.entity ? ` It looks like it's for ${inv.entity}${inv.entityReason ? ` (${inv.entityReason})` : ""}.` : inv.billTo ? ` It's addressed to ${inv.billTo}.` : "";
-  const check = inv.source === "email" && !inv.verified ? " I couldn't confirm the amount word for word, so please check the original." : "";
+  const check =
+    why === "currency"
+      ? " I couldn't tell which currency it is in, so please check the original."
+      : inv.source === "email" && !inv.verified
+        ? " I couldn't confirm the amount word for word, so please check the original."
+        : "";
   const link = inv.sourceLink ? `\n\n${inv.sourceLink}` : "";
   return { subject, text: `${inv.vendor} has sent ${inv.kind === "statement" ? "a statement" : "a bill"} for ${money(inv.amount, inv.currency)}${due}. ${where}${to}${check}${link}` };
 }
@@ -76,26 +95,71 @@ export async function processNewInvoices() {
   return alertPending();
 }
 
-export async function alertPending() {
-  if (!process.env.ALERT_TO) return 0;
+// Bills that should have been alerted by now but weren't (used by the watchdog).
+export async function overdueAlerts(olderThanMs = 10 * 60_000): Promise<number> {
+  const cutoff = Date.now() - olderThanMs;
+  return (await alertCandidates()).filter((inv) => {
+    const d = shouldAlert(inv);
+    return d.yes && rankOf(inv.alertedFor) < rankOf(d.why) && inv.createdAt.getTime() < cutoff && (inv.lastSeenAt ?? inv.receivedAt).getTime() < cutoff;
+  }).length;
+}
+
+async function alertCandidates() {
   const db = await getDb();
   const since = new Date(Date.now() - 48 * 3600_000);
-  const list = await db.select().from(schema.invoices).where(and(isNull(schema.invoices.alertedAt), gte(schema.invoices.receivedAt, since)));
-  let sent = 0;
-  for (const inv of list) {
-    const d = shouldAlert(inv);
-    if (!d.yes) continue;
-    const { subject, text } = alertText(inv);
-    try {
-      await alert(`invoice:${inv.fingerprint}`, subject, text);
-      sent++;
-    } catch (e) {
-      await opsAlert("alert-send-failed", "Could not send a bill alert", `${subject}\n${(e as Error).message}`, true);
-      continue;
+  return db.select().from(schema.invoices).where(or(gte(schema.invoices.lastSeenAt, since), gte(schema.invoices.receivedAt, since), gte(schema.invoices.createdAt, since)));
+}
+
+export async function alertPending(): Promise<number> {
+  if (!process.env.ALERT_TO) return 0; // the watchdog reports a missing ALERT_TO as critical
+  const run = await withLease("alerts", 3 * 60_000, async () => {
+    const db = await getDb();
+    let sent = 0;
+    for (const inv of await alertCandidates()) {
+      const d = shouldAlert(inv);
+      if (!d.yes || rankOf(inv.alertedFor) >= rankOf(d.why)) continue;
+      // Same bill already alerted through its Xero copy (or the other way round): don't say it twice.
+      const twin = await findTwin(inv, inv.source === "email" ? "xero" : "email");
+      if (twin && rankOf(twin.alertedFor) >= rankOf(d.why) && twin.alertedFor !== "baseline") {
+        await db.update(schema.invoices).set({ alertedAt: new Date(), alertedFor: d.why }).where(eq(schema.invoices.id, inv.id));
+        continue;
+      }
+      const { subject, text } = alertText(inv, d.why);
+      let res: Awaited<ReturnType<typeof alert>>;
+      try {
+        res = await alert(`invoice:${inv.fingerprint}:${d.why}`, subject, text);
+      } catch (e) {
+        await opsAlert("alert-send-failed", "Could not send a bill alert", `${subject}\n${(e as Error).message}`, true);
+        continue; // stays un-alerted, so the next run tries again
+      }
+      if (res === "in_flight") continue;
+      if (res === "sent") sent++;
+      await db.update(schema.invoices).set({ alertedAt: new Date(), alertedFor: d.why }).where(eq(schema.invoices.id, inv.id));
     }
-    await db.update(schema.invoices).set({ alertedAt: new Date() }).where(eq(schema.invoices.id, inv.id));
-  }
-  return sent;
+    return sent;
+  });
+  return run.result ?? 0;
+}
+
+// The same bill seen twice (email and Xero, or two emails)? Strict on purpose: a monthly bill for the
+// same amount is NOT the same bill. Numbers must agree when both have one; otherwise same currency,
+// same amount and dates within 30 days.
+export function sameBill(
+  a: { vendor: string; amount: number | null; currency: string | null; invoiceNumber: string | null; issueDate: string | null; receivedAt: Date },
+  b: { vendor: string; amount: number | null; currency: string | null; invoiceNumber: string | null; issueDate: string | null; receivedAt: Date },
+): boolean {
+  if (a.invoiceNumber && b.invoiceNumber) return norm(a.invoiceNumber).replace(/[^a-z0-9]/g, "") === norm(b.invoiceNumber).replace(/[^a-z0-9]/g, "") && similarity(a.vendor, b.vendor) >= 0.5;
+  if (a.amount == null || b.amount == null || !a.currency || a.currency !== b.currency) return false;
+  if (Math.abs(a.amount - b.amount) > Math.max(0.01, a.amount * 0.005)) return false;
+  if (similarity(a.vendor, b.vendor) < 0.6) return false;
+  const day = (x: typeof a) => (x.issueDate ? Date.parse(x.issueDate) : x.receivedAt.getTime());
+  return Math.abs(day(a) - day(b)) <= 30 * 86_400_000;
+}
+
+async function findTwin(inv: Inv, source: "email" | "xero"): Promise<Inv | null> {
+  const db = await getDb();
+  const cands = await db.select().from(schema.invoices).where(and(eq(schema.invoices.source, source), gte(schema.invoices.receivedAt, new Date(inv.receivedAt.getTime() - 120 * 86_400_000))));
+  return cands.find((c) => c.id !== inv.id && sameBill(c, inv)) ?? null;
 }
 
 // Net 2: new supplier bills in Xero. Production only (it owns the Xero key).
@@ -147,11 +211,13 @@ export async function pollXero() {
           row.xeroMatch = { ...row.xeroMatch, baseline: true } as typeof row.xeroMatch;
         }
         // Already seen by email? Then link them and don't alert twice.
-        const twin = await findEmailTwin(row.vendor, amount, row.invoiceNumber);
+        const twin = await findEmailTwin({ ...row, amount: b.Total, receivedAt: row.receivedAt }); // Total: the email shows the full amount, not what's left to pay
         if (twin) {
           await db.update(schema.invoices).set({ xeroMatch: row.xeroMatch, status: "in_xero", entity: t.name, entityReason: "found in this company's Xero" }).where(eq(schema.invoices.id, twin.id));
           (row as Record<string, unknown>).alertedAt = new Date();
+          (row as Record<string, unknown>).alertedFor = "twin";
         }
+        if (firstRun) (row as Record<string, unknown>).alertedFor = "baseline";
         const ins = await db.insert(schema.invoices).values(row).onConflictDoNothing().returning({ id: schema.invoices.id });
         if (ins.length) added++;
       }
@@ -165,14 +231,10 @@ export async function pollXero() {
   return run.result ?? { skipped: "another poll is running" };
 }
 
-async function findEmailTwin(vendor: string, amount: number, number: string | null) {
+async function findEmailTwin(x: Parameters<typeof sameBill>[0]) {
   const db = await getDb();
-  const cands = await db.select().from(schema.invoices).where(and(eq(schema.invoices.source, "email"), gte(schema.invoices.receivedAt, new Date(Date.now() - 120 * 86_400_000))));
-  return (
-    cands.find((c) => number && c.invoiceNumber && norm(c.invoiceNumber) === norm(number) && similarity(c.vendor, vendor) >= 0.5) ??
-    cands.find((c) => c.amount != null && Math.abs(c.amount - amount) <= Math.max(0.01, amount * 0.01) && similarity(c.vendor, vendor) >= 0.6) ??
-    null
-  );
+  const cands = await db.select().from(schema.invoices).where(and(eq(schema.invoices.source, "email"), isNull(schema.invoices.xeroMatch), gte(schema.invoices.receivedAt, new Date(Date.now() - 120 * 86_400_000))));
+  return cands.find((c) => sameBill(c, x)) ?? null;
 }
 
 // Daily: email bills older than 3 days that never showed up in Xero get flagged for the brief.
@@ -190,9 +252,9 @@ export async function reconcileWithXero() {
   for (const t of tenants) (await xero.billsModifiedSince(t.tenantId, new Date(Date.now() - 150 * 86_400_000))).forEach((b) => all.push({ ...b, tenant: t.name }));
   let missing = 0;
   for (const inv of open) {
-    const hit =
-      all.find((b) => inv.invoiceNumber && b.InvoiceNumber && norm(b.InvoiceNumber) === norm(inv.invoiceNumber) && similarity(b.Contact.Name, inv.vendor) >= 0.5) ??
-      all.find((b) => inv.amount != null && Math.abs(b.Total - inv.amount) <= Math.max(0.01, inv.amount * 0.01) && similarity(b.Contact.Name, inv.vendor) >= 0.6);
+    const hit = all.find((b) =>
+      sameBill(inv, { vendor: b.Contact.Name, amount: b.Total, currency: b.CurrencyCode, invoiceNumber: b.InvoiceNumber || null, issueDate: b.DateString?.slice(0, 10) ?? null, receivedAt: new Date() }),
+    );
     if (hit) {
       await db.update(schema.invoices).set({ status: "in_xero", xeroMatch: { tenant: hit.tenant, invoiceId: hit.InvoiceID, status: hit.Status, number: hit.InvoiceNumber }, entity: hit.tenant, entityReason: "found in this company's Xero" }).where(eq(schema.invoices.id, inv.id));
     } else {

@@ -368,8 +368,21 @@ async function saveInvoices(emailId: string, receivedAt: Date, invoices: FoundIn
         confidence: inv.confidence,
         fingerprint: invoiceFingerprint(inv),
         receivedAt,
+        lastSeenAt: receivedAt,
       })
-      .onConflictDoNothing();
+      // Seen before (a reminder, a final notice, the invoice after its quote): keep one bill, but let it
+      // get MORE urgent, so the escalation is alerted.
+      .onConflictDoUpdate({
+        target: schema.invoices.fingerprint,
+        set: {
+          finalNotice: sql`${schema.invoices.finalNotice} or excluded.final_notice`,
+          kind: sql`case when ${schema.invoices.kind} = 'quote' and excluded.kind <> 'quote' then excluded.kind else ${schema.invoices.kind} end`,
+          dueDate: sql`case when ${schema.invoices.dueDate} is null then excluded.due_date when excluded.due_date is null then ${schema.invoices.dueDate} else least(${schema.invoices.dueDate}, excluded.due_date) end`,
+          verified: sql`${schema.invoices.verified} or excluded.verified`,
+          sourceLink: sql`case when excluded.last_seen_at > coalesce(${schema.invoices.lastSeenAt}, ${schema.invoices.receivedAt}) then excluded.source_link else ${schema.invoices.sourceLink} end`,
+          lastSeenAt: sql`greatest(coalesce(${schema.invoices.lastSeenAt}, ${schema.invoices.receivedAt}), excluded.last_seen_at)`,
+        },
+      });
   }
 }
 

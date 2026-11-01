@@ -20,7 +20,7 @@ beforeAll(() => {
 // ---- stand-ins ------------------------------------------------------------------------------
 type Raw = { items: unknown[]; invoices: unknown[] } | Error;
 const ai = vi.hoisted(() => ({ script: new Map<string, Raw[]>(), calls: [] as string[] }));
-const mail = vi.hoisted(() => ({ sent: [] as { from: string; to: string; subject: string; text: string }[], messages: new Map<string, unknown>(), list: [] as string[], fail: new Map<string, string>() }));
+const mail = vi.hoisted(() => ({ sent: [] as { from: string; to: string; subject: string; text: string }[], messages: new Map<string, unknown>(), list: [] as string[], fail: new Map<string, string>(), sendFailures: 0 }));
 
 vi.mock("@/lib/extract", async () => {
   const real = await vi.importActual<typeof import("@/lib/extract")>("@/lib/extract");
@@ -50,6 +50,10 @@ vi.mock("@/connectors/google", async () => {
   return {
     ...real,
     sendEmail: vi.fn(async (from: string, msg: { to: string; subject: string; text: string }) => {
+      if (mail.sendFailures > 0) {
+        mail.sendFailures--;
+        throw new Error("Google 503 send: backend error");
+      }
       mail.sent.push({ from, ...msg });
       return { id: "sent" };
     }),
@@ -138,13 +142,14 @@ async function wipe() {
   }
   await db.delete(schema.emails).where(eq(schema.emails.connectionId, CONN_ID));
   await db.delete(schema.alerts).where(or(like(schema.alerts.to, "%@example.invalid")));
-  await db.delete(schema.settings).where(or(eq(schema.settings.key, `wm:${CONN_ID}`), eq(schema.settings.key, "ai:down"), like(schema.settings.key, "fetchfail:e2e-%"), eq(schema.settings.key, "lock:ingest")));
+  await db.delete(schema.settings).where(or(eq(schema.settings.key, `wm:${CONN_ID}`), eq(schema.settings.key, "ai:down"), like(schema.settings.key, "fetchfail:e2e-%"), eq(schema.settings.key, "lock:ingest"), eq(schema.settings.key, "lock:alerts"), eq(schema.settings.key, "alerts:lastSend")));
   ai.script.clear();
   ai.calls.length = 0;
   mail.sent.length = 0;
   mail.messages.clear();
   mail.list.length = 0;
   mail.fail.clear();
+  mail.sendFailures = 0;
   tx.fail = null;
 }
 
@@ -177,6 +182,48 @@ describe.skipIf(!process.env.INTEGRATION)("end to end", () => {
     expect(await processNewInvoices()).toBe(0);
     expect(mail.sent.filter((m) => m.to === "alerts@example.invalid")).toHaveLength(1);
     expect(await db.select().from(schema.invoices).where(eq(schema.invoices.emailId, "e2e-500k"))).toHaveLength(1);
+  });
+
+  it("a small bill seen first as a normal invoice alerts when its final notice arrives", async () => {
+    const small = { ...BIG, amount: 3000, amountQuote: "Total due: USD 3,000.00", dueDate: "2026-12-30", invoiceNumber: "INV-55" };
+    ai.script.set("Invoice INV-55", [{ items: [], invoices: [small] }]);
+    await processParsed(CONN, parsed("e2e-inv55", "Invoice INV-55", BIG_TEXT.replace("500,000.00", "3,000.00"), 60 * 24 * 3));
+    expect(await processNewInvoices()).toBe(0); // small, not urgent
+
+    ai.script.set("FINAL NOTICE INV-55", [{ items: [], invoices: [{ ...small, kind: "reminder", finalNotice: true }] }]);
+    await processParsed(CONN, parsed("e2e-inv55-final", "FINAL NOTICE INV-55", BIG_TEXT.replace("500,000.00", "3,000.00")));
+    expect(await processNewInvoices()).toBe(1);
+    const a = mail.sent.filter((m) => m.to === "alerts@example.invalid");
+    expect(a).toHaveLength(1);
+    expect(a[0].subject).toMatch(/^FINAL NOTICE: Track Example SpA, USD 3,000/);
+    const db = await getDb();
+    expect(await db.select().from(schema.invoices).where(inArray(schema.invoices.emailId, ["e2e-inv55", "e2e-inv55-final"]))).toHaveLength(1); // still one bill
+  });
+
+  it("if Gmail refuses to send an alert, the bill is not marked alerted and the next run sends it", async () => {
+    ai.script.set("Invoice INV-2026-1187", [{ items: [], invoices: [BIG] }]);
+    await processParsed(CONN, parsed("e2e-sendfail", "Invoice INV-2026-1187", BIG_TEXT));
+    mail.sendFailures = 2; // the bill alert and the ops message about it both fail
+    expect(await processNewInvoices()).toBe(0);
+    const db = await getDb();
+    expect((await db.select().from(schema.invoices).where(eq(schema.invoices.emailId, "e2e-sendfail")))[0].alertedAt).toBeNull();
+    expect(await getSetting<{ ok: boolean }>("alerts:lastSend")).toMatchObject({ ok: false });
+    expect(await processNewInvoices()).toBe(1);
+    expect(mail.sent.filter((m) => m.to === "alerts@example.invalid")).toHaveLength(1);
+    expect(await getSetting<{ ok: boolean }>("alerts:lastSend")).toMatchObject({ ok: true });
+  });
+
+  it("an alert another run is still sending is not marked done here", async () => {
+    ai.script.set("Invoice INV-2026-1187", [{ items: [], invoices: [BIG] }]);
+    await processParsed(CONN, parsed("e2e-inflight", "Invoice INV-2026-1187", BIG_TEXT));
+    const db = await getDb();
+    const [inv] = await db.select().from(schema.invoices).where(eq(schema.invoices.emailId, "e2e-inflight"));
+    await db.insert(schema.alerts).values({ key: `alert:invoice:${inv.fingerprint}:large`, to: "alerts@example.invalid", subject: "claimed" });
+    expect(await processNewInvoices()).toBe(0);
+    expect((await db.select().from(schema.invoices).where(eq(schema.invoices.id, inv.id)))[0].alertedAt).toBeNull();
+    // The other run died mid-send: after 10 minutes the claim is taken over and the alert goes out.
+    await db.update(schema.alerts).set({ sentAt: new Date(Date.now() - 11 * 60_000) }).where(eq(schema.alerts.key, `alert:invoice:${inv.fingerprint}:large`));
+    expect(await processNewInvoices()).toBe(1);
   });
 
   it("a bill whose amount can't be confirmed word for word is still alerted, marked for checking", async () => {

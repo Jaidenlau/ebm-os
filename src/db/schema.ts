@@ -106,10 +106,14 @@ export const invoices = pgTable(
     sourceLink: text("source_link"),
     confidence: integer("confidence").default(0).notNull(),
     fingerprint: text("fingerprint").notNull(),
-    xeroMatch: jsonb("xero_match").$type<{ tenant: string; invoiceId: string; status: string; number?: string } | null>(),
+    xeroMatch: jsonb("xero_match").$type<{ tenant: string; invoiceId: string; status: string; number?: string; baseline?: boolean } | null>(),
     status: text("status").default("new").notNull(), // new | in_xero | not_in_xero | paid
     alertedAt: timestamp("alerted_at", { withTimezone: true }),
+    // Why the last alert went out (final | due | large | currency | unreadable), or baseline/twin when none should.
+    alertedFor: text("alerted_for"),
     receivedAt: timestamp("received_at", { withTimezone: true }).notNull(),
+    // Last time any email mentioned this bill (a reminder or final notice moves it forward).
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => [uniqueIndex("invoices_fp_idx").on(t.fingerprint), index("invoices_received_idx").on(t.receivedAt)],
@@ -127,7 +131,8 @@ export const alerts = pgTable("alerts", {
   key: text("key").primaryKey(),
   to: text("to_addr").notNull(),
   subject: text("subject").notNull(),
-  sentAt: timestamp("sent_at", { withTimezone: true }).defaultNow().notNull(),
+  sentAt: timestamp("sent_at", { withTimezone: true }).defaultNow().notNull(), // when the send was claimed
+  deliveredAt: timestamp("delivered_at", { withTimezone: true }), // when Gmail accepted it; null = not (yet) sent
 });
 
 // Simple audit log of everything the system did.

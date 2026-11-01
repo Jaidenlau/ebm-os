@@ -188,7 +188,22 @@ const USD_PER: Record<string, number> = {
   USD: 1, EUR: 1.08, GBP: 1.27, AUD: 0.66, NZD: 0.6, SGD: 0.74, MYR: 0.21, HKD: 0.128, JPY: 0.0066, CNY: 0.14,
   THB: 0.028, CHF: 1.13, CAD: 0.73, AED: 0.27, QAR: 0.27, SAR: 0.27, INR: 0.012, IDR: 0.000062, PHP: 0.017,
   KRW: 0.00072, TWD: 0.031, MXN: 0.05, BRL: 0.18, ZAR: 0.055, SEK: 0.095, NOK: 0.093, DKK: 0.145, MOP: 0.124,
+  BHD: 2.65, KWD: 3.25, OMR: 2.6, JOD: 1.41, ILS: 0.27, TRY: 0.03, AZN: 0.59, PLN: 0.25, CZK: 0.043,
+  HUF: 0.0027, RON: 0.22, BGN: 0.55, ISK: 0.0072, ARS: 0.001, CLP: 0.0011, COP: 0.00025, PEN: 0.27,
+  UYU: 0.025, VND: 0.00004, LKR: 0.0033, PKR: 0.0036, BDT: 0.0084, EGP: 0.02, MAD: 0.1, KES: 0.0077, NGN: 0.00065,
 };
+
+// "$", "US$", "A$", "RMB", "€"... -> ISO 4217. Returns null when it can't tell.
+const SYMBOLS: Record<string, string> = {
+  "$": "USD", US$: "USD", USD$: "USD", "A$": "AUD", AU$: "AUD", AUD$: "AUD", NZ$: "NZD", "HK$": "HKD", "S$": "SGD", SG$: "SGD",
+  "C$": "CAD", CA$: "CAD", NT$: "TWD", RMB: "CNY", "CN¥": "CNY", "元": "CNY", "€": "EUR", "£": "GBP", "¥": "JPY", "円": "JPY",
+  "R$": "BRL", "₹": "INR", "₩": "KRW", "₺": "TRY", RM: "MYR", "฿": "THB", "₱": "PHP", "Rp": "IDR", "zł": "PLN", "Kč": "CZK",
+};
+export function normalizeCurrency(c: string | null | undefined): string | null {
+  if (!c) return null;
+  const t = c.trim();
+  return SYMBOLS[t] ?? SYMBOLS[t.toUpperCase()] ?? (/^[A-Za-z]{3}$/.test(t) ? t.toUpperCase() : null);
+}
 export function toUsd(amount: number | null, currency: string | null): number | null {
   if (amount == null || !currency) return null;
   const r = USD_PER[currency.toUpperCase()];
