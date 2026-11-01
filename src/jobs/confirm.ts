@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { eq, and } from "drizzle-orm";
 import { getDb, schema } from "@/db";
 import * as google from "@/connectors/google";
 import { log } from "@/lib/activity";
@@ -56,4 +56,26 @@ export async function undoItem(itemId: string) {
     .set({ status: "pending", calendarEventId: null, calendarId: null, decidedAt: null })
     .where(eq(schema.scheduleItems.id, itemId));
   await log("earl", "item.undo", { itemId, title: it.title });
+}
+
+// Confirm every pending item from one email. Returns how many were added.
+export async function confirmEmail(emailId: string, calendarId = "primary") {
+  const db = await getDb();
+  const items = await db.select().from(schema.scheduleItems).where(and(eq(schema.scheduleItems.emailId, emailId), eq(schema.scheduleItems.status, "pending")));
+  let n = 0;
+  for (const it of items) {
+    await confirmItem(it.id, calendarId);
+    n++;
+  }
+  await log("earl", "email.confirm_all", { emailId, count: n });
+  return n;
+}
+
+export async function rejectEmail(emailId: string) {
+  const db = await getDb();
+  await db
+    .update(schema.scheduleItems)
+    .set({ status: "rejected", decidedAt: new Date() })
+    .where(and(eq(schema.scheduleItems.emailId, emailId), eq(schema.scheduleItems.status, "pending")));
+  await log("earl", "email.skip_all", { emailId });
 }

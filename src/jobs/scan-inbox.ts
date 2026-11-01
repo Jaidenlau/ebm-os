@@ -1,4 +1,4 @@
-import { eq, and } from "drizzle-orm";
+import { eq, and, inArray } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { getDb, schema } from "@/db";
 import { listConnections } from "@/connectors/vault";
@@ -132,6 +132,22 @@ export function looksSchedulable(subject: string, text: string, attachments: { n
 export async function pendingItems() {
   const db = await getDb();
   return db.select().from(schema.scheduleItems).where(eq(schema.scheduleItems.status, "pending")).orderBy(schema.scheduleItems.startAt);
+}
+
+// Pending items grouped by the email they came from, oldest email first.
+export async function pendingByEmail() {
+  const db = await getDb();
+  const items = await pendingItems();
+  const ids = [...new Set(items.map((i) => i.emailId))];
+  const mails = ids.length ? await db.select().from(schema.emails).where(inArray(schema.emails.id, ids)) : [];
+  const byId = new Map(mails.map((m) => [m.id, m]));
+  return ids.map((id) => ({
+    emailId: id,
+    subject: byId.get(id)?.subject ?? "(email)",
+    from: byId.get(id)?.from ?? "",
+    receivedAt: byId.get(id)?.receivedAt ?? null,
+    items: items.filter((i) => i.emailId === id),
+  }));
 }
 
 export async function itemsByStatus(status: string) {

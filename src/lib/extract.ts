@@ -35,6 +35,7 @@ Rules:
 - sourceQuote must be copied character-for-character from the source text (one contiguous span, up to 300 chars). It is checked by machine; if it does not match exactly the item is thrown away.
 - Dates: resolve relative dates from the email's sent date. If a year is missing, use the nearest future year.
 - Times: keep them in the timezone the document uses; set timezone to the IANA zone for the circuit or city (e.g. Barcelona -> Europe/Madrid, Suzuka -> Asia/Tokyo, Sepang -> Asia/Kuala_Lumpur, Bathurst -> Australia/Sydney). If the document has no times, make it allDay.
+- Skip routine meals (breakfast, lunch, coffee) and "drivers arrive" rows. Keep named functions (e.g. a sponsor dinner, an end-of-season dinner).
 - A session timetable row (e.g. "FP1 09:00-10:30") is one item each. A multi-day travel itinerary becomes one item per flight or hotel stay.
 - Do not output duplicates of the same event even if it appears in both the body and a PDF; prefer the PDF quote.
 - Title format: short and specific, e.g. "FP1 - Barcelona", "Flight SIN-BCN SQ378", "Hotel: Hilton Diagonal Mar (check-in)".
