@@ -45,3 +45,12 @@ export async function billAction(id: string, action: "paid" | "checked" | "dismi
   await log("earl", `bill.${action}`, { id });
   revalidatePath("/money");
 }
+
+// Earl says which company a bill belongs to; it goes to that company's Hubdoc straight away.
+export async function sendToHubdocAction(id: string, entity: string) {
+  await requireSession();
+  const { forwardBills } = await import("@/jobs/hubdoc");
+  const r = await forwardBills({ force: { id, entity } });
+  revalidatePath("/money");
+  return r;
+}

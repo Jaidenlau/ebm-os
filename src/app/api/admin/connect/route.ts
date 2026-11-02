@@ -144,6 +144,15 @@ export async function POST(req: Request) {
         const rows = await db.select().from(schema.alerts).orderBy(schema.alerts.sentAt).limit(Number(body.limit ?? 100));
         return Response.json(rows.map((r) => ({ key: r.key, subject: r.subject, to: r.to, claimed: r.sentAt, delivered: r.deliveredAt })));
       }
+      case "hubdoc": {
+        const { forwardBills, routes, routeFor } = await import("@/jobs/hubdoc");
+        if (body.preview) {
+          const list = await routes();
+          const rows = await db.select().from(schema.invoices).where(and(eq(schema.invoices.source, "email"), gte(schema.invoices.receivedAt, new Date(Date.now() - 14 * 86_400_000))));
+          return Response.json(rows.filter((r) => ["invoice", "bill", "payment_request"].includes(r.kind)).map((r) => ({ vendor: r.vendor, amount: r.amount, currency: r.currency, billTo: r.billTo, route: routeFor(r.billTo, list)?.entity ?? null, forwarded: r.forwardedTo, err: r.forwardError })));
+        }
+        return Response.json({ ok: true, result: await forwardBills(body.force ? { force: body.force as { id: string; entity: string } } : {}) });
+      }
       case "requeue-failed": {
         // Give emails that failed 3 times a fresh set of tries (e.g. after fixing whatever broke them).
         const r = await db.update(schema.emails).set({ status: "retry", attempts: 0 }).where(eq(schema.emails.status, "failed")).returning({ id: schema.emails.id });

@@ -13,6 +13,7 @@ export async function register() {
   const { ingest } = await import("@/jobs/ingest");
   const { syncCalendar } = await import("@/jobs/calendar");
   const { processNewInvoices, pollXero, reconcileWithXero } = await import("@/jobs/invoices");
+  const { forwardBills } = await import("@/jobs/hubdoc");
   const { runWatchdog } = await import("@/jobs/watchdog");
   const { sendBrief } = await import("@/jobs/brief");
   const { opsAlert } = await import("@/lib/alerts");
@@ -43,8 +44,9 @@ export async function register() {
   const mailCycle = async () => {
     const r = await step("mail-read", () => ingest());
     const alerts = await step("bill-alerts", () => processNewInvoices());
+    const hubdoc = await step("hubdoc", () => forwardBills());
     const cal = await step("calendar", () => syncCalendar());
-    return { ingest: r, alerts, calendar: cal };
+    return { ingest: r, alerts, hubdoc, calendar: cal };
   };
 
   new Cron("*/5 * * * *", { protect: true }, guard("mail", mailCycle));

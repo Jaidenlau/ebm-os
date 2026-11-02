@@ -3,6 +3,7 @@ import { recentInvoices } from "@/jobs/invoices";
 import { env } from "@/lib/env";
 import { ymdInZone } from "@/lib/verify";
 import Bills, { type BillRow } from "./Bills";
+import { routes } from "@/jobs/hubdoc";
 
 export const dynamic = "force-dynamic";
 
@@ -13,7 +14,7 @@ const day = (ymd: string) => new Intl.DateTimeFormat("en-GB", { timeZone: "UTC",
 const when = (d: Date) => new Intl.DateTimeFormat("en-GB", { timeZone: env.timezone, day: "numeric", month: "short" }).format(d);
 
 // Every bill in plain words: what it is, where it stands, what to do, how to check it.
-export function describe(i: Inv, today: string): BillRow {
+export function describe(i: Inv, today: string, entities: string[] = []): BillRow {
   const isReceipt = i.kind === "receipt";
   const what = isReceipt ? "Paid" : i.kind === "statement" ? "Statement" : i.kind === "reminder" ? "Payment reminder" : i.kind === "payment_request" ? "Payment request" : "Bill";
   const paid = !!i.paidAt || i.status === "paid";
@@ -34,7 +35,8 @@ export function describe(i: Inv, today: string): BillRow {
       parts.push(dueText);
     } else parts.push("no due date given");
     parts.push("not paid yet");
-    if (i.status === "not_in_xero") { parts.push("not in Xero"); tone = "red"; }
+    if (i.forwardedTo) parts.push(`sent to ${i.forwardedTo}'s Xero`);
+    else if (i.status === "not_in_xero") { parts.push("not in Xero"); tone = "red"; }
     if (!i.verified && i.source === "email" && !checked) { parts.push("amount needs checking"); if (tone === "none") tone = "amber"; }
     if (checked && tone !== "red") tone = "none";
   }
@@ -54,6 +56,7 @@ export function describe(i: Inv, today: string): BillRow {
     arrived: when(i.receivedAt), via: i.source === "xero" ? "in Xero" : "by email",
     billTo: i.billTo, number: i.invoiceNumber, entity: i.entity, entityReason: i.entityReason, quote: i.quote, link: i.sourceLink,
     dueText, xeroText, paid, checked, verified: i.verified, isReceipt, whatToDo, howToCheck,
+    hubdoc: { sentTo: i.forwardedTo, error: i.forwardError, canSend: i.source === "email" && !!i.emailId && !i.forwardedTo, entities },
   };
 }
 
@@ -61,7 +64,8 @@ export default async function MoneyPage() {
   await requireSession();
   const today = ymdInZone(new Date(), env.timezone);
   const list = (await recentInvoices(21)).filter((i) => i.kind !== "quote" && !i.dismissedAt);
-  const rows = list.map((i) => describe(i, today));
+  const entities = (await routes()).filter((r) => r.address).map((r) => r.entity);
+  const rows = list.map((i) => describe(i, today, entities));
   const order = { red: 0, amber: 1, none: 2, grey: 3 };
   rows.sort((a, b) => order[a.tone] - order[b.tone]);
   return (

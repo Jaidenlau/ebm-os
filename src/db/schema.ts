@@ -111,6 +111,9 @@ export const invoices = pgTable(
     xeroMatch: jsonb("xero_match").$type<{ tenant: string; invoiceId: string; status: string; number?: string; baseline?: boolean } | null>(),
     status: text("status").default("new").notNull(), // new | in_xero | not_in_xero | paid
     alertedAt: timestamp("alerted_at", { withTimezone: true }),
+    forwardedAt: timestamp("forwarded_at", { withTimezone: true }), // sent to Hubdoc
+    forwardedTo: text("forwarded_to"), // which entity's Hubdoc address
+    forwardError: text("forward_error"),
     paidAt: timestamp("paid_at", { withTimezone: true }), // Earl marked it paid
     checkedAt: timestamp("checked_at", { withTimezone: true }), // Earl looked at it and it's fine
     dismissedAt: timestamp("dismissed_at", { withTimezone: true }), // Earl said it isn't his / not a bill

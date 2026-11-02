@@ -167,3 +167,21 @@ describe("system emails to Autoploy stay calm", () => {
     expect(m.text).toContain("one reminder a day");
   });
 });
+
+import { routeFor } from "./hubdoc";
+describe("which company's Hubdoc a bill goes to", () => {
+  it("reads the bill-to name", () => {
+    expect(routeFor("Earl Bamber Motorsport Pte Ltd")?.entity).toBe("EBM Asia");
+    expect(routeFor("EBM ASIA")?.entity).toBe("EBM Asia");
+    expect(routeFor("Earl Bamber Motorsport Australia Pty Ltd")?.entity).toBe("EBM Australia");
+    expect(routeFor("EBM Pty Ltd")?.entity).toBe("EBM Australia");
+    expect(routeFor("Pioneer Sport LLC, 123 Main St")?.entity).toBe("Pioneer Sport LLC");
+    expect(routeFor("PIONEER PTE. LTD.")?.entity).toBe("Pioneer Pte Ltd");
+    expect(routeFor("Earl Bamber")).toBeNull(); // a person, not a company: wait for Earl to say
+    expect(routeFor(null)).toBeNull();
+  });
+  it("Australia has no address yet, so its bills wait", () => {
+    expect(routeFor("EBM Australia Pty Ltd")?.address).toBeNull();
+    expect(routeFor("EBM Asia")?.address).toContain("@app.hubdoc.com");
+  });
+});

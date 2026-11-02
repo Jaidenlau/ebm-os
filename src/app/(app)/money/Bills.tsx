@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { billAction } from "../actions";
+import { billAction, sendToHubdocAction } from "../actions";
 
 export type BillRow = {
   id: string;
@@ -26,6 +26,7 @@ export type BillRow = {
   isReceipt: boolean;
   whatToDo: string;
   howToCheck: string;
+  hubdoc: { sentTo: string | null; error: string | null; canSend: boolean; entities: string[] };
 };
 
 const DOT = { red: "bg-red-600", amber: "bg-amber-400", grey: "bg-neutral-300", none: "bg-transparent" };
@@ -40,6 +41,17 @@ export default function Bills({ open, done }: { open: BillRow[]; done: BillRow[]
     setBusy(true);
     try {
       await billAction(sel.id, action);
+      setSel(null);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const send = async (entity: string) => {
+    if (!sel) return;
+    setBusy(true);
+    try {
+      await sendToHubdocAction(sel.id, entity);
       setSel(null);
     } finally {
       setBusy(false);
@@ -93,6 +105,18 @@ export default function Bills({ open, done }: { open: BillRow[]; done: BillRow[]
             </Block>
             <Block label="Where it stands">{sel.paid ? "You marked it as paid." : `${sel.line}.`}{!sel.paid && sel.xeroText ? ` ${sel.xeroText}` : ""}</Block>
             {!sel.paid && !sel.isReceipt && <Block label="What to do">{sel.whatToDo}</Block>}
+            {!sel.isReceipt && (
+              <Block label="Accounts">
+                {sel.hubdoc.sentTo ? `Sent to ${sel.hubdoc.sentTo}'s Xero. It will show as a draft bill there.` : sel.hubdoc.error ? `Couldn't send to Xero: ${sel.hubdoc.error}` : sel.hubdoc.canSend ? "Not sent to Xero yet. If you know which company this is for, press one below and it goes straight to that company's Xero." : "Not sent to Xero yet."}
+                {!sel.hubdoc.sentTo && sel.hubdoc.canSend && (
+                  <div className="flex flex-wrap gap-2 mt-3">
+                    {sel.hubdoc.entities.map((e) => (
+                      <button key={e} disabled={busy} onClick={() => send(e)} className="rounded-lg border border-neutral-300 px-4 py-2 font-semibold hover:border-orange-500 hover:text-orange-600 disabled:opacity-40">Send to {e}</button>
+                    ))}
+                  </div>
+                )}
+              </Block>
+            )}
             {!sel.verified && !sel.isReceipt && <Block label="How to check it">{sel.howToCheck}</Block>}
             {sel.quote && (
               <Block label="The exact line in the document">

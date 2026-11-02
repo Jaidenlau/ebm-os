@@ -256,6 +256,31 @@ export async function sendEmail(connectionId: string, msg: { to: string; subject
   });
 }
 
+// Forward an email with its attachments re-attached (for Hubdoc, which reads the attachment).
+export async function sendWithAttachments(connectionId: string, msg: { to: string; subject: string; text: string; files: { name: string; mime: string; data: Buffer }[] }) {
+  const enc = (s: string) => (/^[\x20-\x7e]*$/.test(s) ? s : `=?UTF-8?B?${Buffer.from(s).toString("base64")}?=`);
+  const b = "ebmfwd" + Date.now();
+  const parts = [
+    `To: ${msg.to}`,
+    `Subject: ${enc(msg.subject)}`,
+    "MIME-Version: 1.0",
+    `Content-Type: multipart/mixed; boundary="${b}"`,
+    "",
+    `--${b}`,
+    "Content-Type: text/plain; charset=UTF-8",
+    "",
+    msg.text,
+  ];
+  for (const f of msg.files) {
+    parts.push(`--${b}`, `Content-Type: ${f.mime || "application/octet-stream"}; name="${f.name.replace(/"/g, "")}"`, "Content-Transfer-Encoding: base64", `Content-Disposition: attachment; filename="${f.name.replace(/"/g, "")}"`, "", f.data.toString("base64").replace(/(.{76})/g, "$1\r\n"));
+  }
+  parts.push(`--${b}--`);
+  return g<{ id: string }>(connectionId, "https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
+    method: "POST",
+    body: JSON.stringify({ raw: Buffer.from(parts.join("\r\n")).toString("base64url") }),
+  });
+}
+
 // ---- Calendar ----
 
 export type CalendarEventInput = {
