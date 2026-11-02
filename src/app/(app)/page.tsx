@@ -13,9 +13,9 @@ export default async function AddedPage() {
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between gap-4">
-        <h1 className="text-2xl font-semibold">Added to your calendar</h1>
+        <h1 className="text-3xl font-bold">Added to your calendar</h1>
         <form action={checkNowAction}>
-          <button className="text-sm text-neutral-500 hover:text-orange-600">Check mail</button>
+          <button className="text-base text-neutral-500 hover:text-orange-600">Check mail</button>
         </form>
       </div>
 
@@ -23,7 +23,7 @@ export default async function AddedPage() {
 
       {groups.map((g) => (
         <section key={g.emailId}>
-          <div className="flex items-center justify-between gap-3 mb-2 text-sm">
+          <div className="flex items-center justify-between gap-3 mb-2 text-base">
             <div className="min-w-0 truncate">
               <span className="font-medium">{g.subject}</span>
               <span className="text-neutral-400"> · {g.from}</span>
@@ -41,21 +41,21 @@ export default async function AddedPage() {
                     <span className={`h-2 w-2 rounded-full shrink-0 ${it.confidence < 80 ? "bg-amber-400" : "bg-transparent"}`} />
                     <div className="min-w-0 flex-1">
                       <div className="font-medium truncate">{it.title}</div>
-                      <div className="text-sm text-neutral-500">
+                      <div className="text-base text-neutral-500">
                         {fmtWhen(it.startAt, it.endAt, it.allDay, it.timezone)}
                         {STATUS[it.status] ? <span className="text-neutral-400"> · {STATUS[it.status]}</span> : null}
                       </div>
                     </div>
                   </summary>
-                  <div className="px-4 pb-4 pl-9 text-sm text-neutral-600 space-y-2">
+                  <div className="px-4 pb-4 pl-9 text-base text-neutral-600 space-y-2">
                     <blockquote className="border-l-2 border-neutral-200 pl-3">
                       “{it.sourceQuote}”
-                      <div className="mt-1 text-xs text-neutral-400">
+                      <div className="mt-1 text-base text-neutral-400">
                         {it.sourceName} ·{" "}
                         <a href={it.sourceLink} target="_blank" className="underline hover:text-orange-600">open email</a>
                       </div>
                     </blockquote>
-                    {it.confidence < 80 && <div className="text-xs text-amber-700">Worth a second look: part of the date or time wasn't stated directly.</div>}
+                    {it.confidence < 80 && <div className="text-base text-amber-700">Worth a second look: part of the date or time wasn't stated directly.</div>}
                     <form action={removeItemAction}>
                       <input type="hidden" name="id" value={it.id} />
                       <button className="text-neutral-400 hover:text-red-600">Remove from calendar</button>

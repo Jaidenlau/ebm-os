@@ -24,14 +24,14 @@ export default async function StatusPage() {
   return (
     <div className="space-y-8">
       <section>
-        <h1 className="text-2xl font-semibold">Status</h1>
+        <h1 className="text-3xl font-bold">Status</h1>
         <div className={`mt-3 rounded-xl border px-4 py-3 ${health.ok ? "bg-white border-neutral-200" : "bg-red-50 border-red-200"}`}>
           <div className="font-medium">{health.ok ? "Everything is working" : "Something needs attention"}</div>
-          <div className="text-sm text-neutral-500">
+          <div className="text-base text-neutral-500">
             {health.lastScanMinutesAgo == null ? "No email checked yet" : `Email last checked ${health.lastScanMinutesAgo} min ago`} · {health.emailsToday} emails in the last 24h
           </div>
           {health.problems.map((p) => (
-            <div key={p} className="text-sm text-red-700 mt-1">{p}</div>
+            <div key={p} className="text-base text-red-700 mt-1">{p}</div>
           ))}
         </div>
       </section>
@@ -41,9 +41,9 @@ export default async function StatusPage() {
           {conns.map((c) => (
             <li key={c.id} className="flex items-center justify-between p-4">
               <div>
-                <div className="text-xs text-neutral-500">{NAME[c.provider] ?? c.provider}</div>
+                <div className="text-base text-neutral-500">{NAME[c.provider] ?? c.provider}</div>
                 <div className="font-medium">{c.label}</div>
-                {c.lastError && <div className="text-sm text-red-600">{c.lastError}</div>}
+                {c.lastError && <div className="text-base text-red-600">{c.lastError}</div>}
               </div>
               <span className={`h-2.5 w-2.5 rounded-full ${c.lastError ? "bg-red-500" : c.lastOkAt ? "bg-green-500" : "bg-neutral-300"}`} />
             </li>
@@ -52,7 +52,7 @@ export default async function StatusPage() {
       </section>
       <section>
         <h2 className="text-lg font-semibold">Recent activity</h2>
-        <ul className="mt-3 space-y-1 text-sm">
+        <ul className="mt-3 space-y-1 text-base">
           {acts.map((a) => (
             <li key={a.id} className="flex gap-3 text-neutral-600">
               <span className="w-32 shrink-0 text-neutral-400">{a.at.toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}</span>
