@@ -2,7 +2,7 @@ import { and, eq, isNull, lt } from "drizzle-orm";
 import { getDb, schema } from "@/db";
 import { sendEmail } from "@/connectors/google";
 import { log } from "./activity";
-import { setSetting } from "./settings";
+import { getSetting, setSetting } from "./settings";
 
 // Two kinds of alert:
 // - alert():    for Earl (money, deadlines). Recipient ALERT_TO.
@@ -17,11 +17,23 @@ function sender(): string {
 }
 
 // sent: it went out now. already_sent: it went out before. in_flight: another run is sending it right now.
-export type AlertResult = "sent" | "already_sent" | "in_flight";
+// paused: emails are switched off; it is recorded as handled (so nothing floods out when they're back on).
+export type AlertResult = "sent" | "already_sent" | "in_flight" | "paused";
+
+// All alert and brief emails off: the "alerts:paused" setting (instant, no deploy) or ALERTS_PAUSED=true.
+// Everything is still on the site (Bill Status, Waiting on, Brief, Status).
+export async function emailsPaused(): Promise<boolean> {
+  if (process.env.ALERTS_PAUSED === "true") return true;
+  return (await getSetting<boolean>("alerts:paused").catch(() => null)) === true;
+}
 const STALE_CLAIM_MS = 10 * 60_000;
 
 export async function alertOnce(key: string, to: string, subject: string, text: string, html?: string): Promise<AlertResult> {
   const db = await getDb();
+  if (await emailsPaused()) {
+    await db.insert(schema.alerts).values({ key, to: `paused:${to}`, subject, deliveredAt: new Date() }).onConflictDoNothing();
+    return "paused";
+  }
   const claimed = await db.insert(schema.alerts).values({ key, to, subject }).onConflictDoNothing().returning({ key: schema.alerts.key });
   if (!claimed.length) {
     const [row] = await db.select().from(schema.alerts).where(eq(schema.alerts.key, key));
@@ -58,7 +70,7 @@ export async function opsAlert(key: string, subject: string, text: string, perHo
   const to = process.env.OPS_ALERT_TO ?? "jaiden@autoploy.us";
   const bucket = new Date().toISOString().slice(0, perHour ? 13 : 10);
   try {
-    return (await alertOnce(`ops:${key}:${bucket}`, to, `[EBM OS] ${subject}`, text)) === "sent";
+    return ["sent", "paused"].includes(await alertOnce(`ops:${key}:${bucket}`, to, `[EBM OS] ${subject}`, text));
   } catch (e) {
     // Last resort: the logs. Railway keeps them and the outside monitor will also fire.
     console.error(`[ops-alert FAILED to send] ${subject}: ${text} :: ${(e as Error).message}`);

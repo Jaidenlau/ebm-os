@@ -206,8 +206,13 @@ ${url ? `<p style="margin-top:28px"><a href="${url}" style="display:inline-block
 </div>`;
 }
 
-export async function sendBrief(to: string, senderConnectionId: string) {
+export async function sendBrief(to: string, senderConnectionId: string, opts: { force?: boolean } = {}) {
   const b = await buildBrief();
+  const { emailsPaused } = await import("@/lib/alerts");
+  if (!opts.force && (await emailsPaused())) {
+    await log("system", "brief.paused", { to });
+    return b;
+  }
   await google.sendEmail(senderConnectionId, { to, subject: `EBM brief, ${dfmt(b.date, env.timezone)}`, text: briefText(b), html: briefHtml(b) });
   await log("system", "brief.sent", { to, today: b.today.length, added: b.added.count, bills: b.newBills.length });
   return b;

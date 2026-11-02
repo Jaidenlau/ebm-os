@@ -103,7 +103,7 @@ export async function POST(req: Request) {
       case "health":
         return Response.json(await checkHealth());
       case "brief":
-        if (body.send) return Response.json({ ok: true, sent: !!(await sendBrief(String(body.to ?? process.env.BRIEF_TO), String(process.env.BRIEF_FROM))) });
+        if (body.send) return Response.json({ ok: true, sent: !!(await sendBrief(String(body.to ?? process.env.BRIEF_TO), String(process.env.BRIEF_FROM), { force: !!body.force })) });
         return Response.json({ ok: true, text: briefText(await buildBrief()) });
       case "setting":
         if (body.value !== undefined) await setSetting(String(body.key), body.value);
