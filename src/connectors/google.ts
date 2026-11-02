@@ -340,6 +340,10 @@ export async function createEvent(connectionId: string, calendarId: string, ev: 
   );
 }
 
+export async function patchEvent(connectionId: string, calendarId: string, eventId: string, patch: Partial<CalendarEventInput>) {
+  return g<CalendarEvent>(connectionId, `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events/${eventId}`, { method: "PATCH", body: JSON.stringify(patch) });
+}
+
 export async function deleteEvent(connectionId: string, calendarId: string, eventId: string) {
   const token = await accessToken(connectionId);
   const res = await fetchRetry(

@@ -7,3 +7,14 @@
 body {
   font-family: var(--font-sans);
 }
+
+/* Calendar: readable at a glance */
+.ebm-cal { --fc-border-color: #e5e5ea; --fc-today-bg-color: #fff4ec; --fc-button-bg-color: #1c1c1e; --fc-button-border-color: #1c1c1e; --fc-button-active-bg-color: #ff741f; --fc-button-active-border-color: #ff741f; --fc-button-hover-bg-color: #3a3a3c; --fc-button-hover-border-color: #3a3a3c; }
+.ebm-cal .fc { font-size: 15px; }
+.ebm-cal .fc .fc-toolbar-title { font-size: 1.4rem; font-weight: 700; }
+.ebm-cal .fc .fc-button { font-size: 0.95rem; padding: 0.45rem 0.9rem; text-transform: none; }
+.ebm-cal .fc .fc-daygrid-day-number, .ebm-cal .fc .fc-col-header-cell-cushion { font-weight: 600; color: #1c1c1e; text-decoration: none; }
+.ebm-cal .fc .fc-event { cursor: pointer; border-radius: 6px; padding: 1px 4px; font-size: 0.9rem; }
+.ebm-cal .fc .fc-list-event:hover td { background: #fff4ec; }
+.ebm-cal .fc .fc-daygrid-day.fc-day-today .fc-daygrid-day-number { background: #ff741f; color: #fff; border-radius: 999px; width: 1.9rem; height: 1.9rem; display: inline-flex; align-items: center; justify-content: center; margin: 2px; }
+@media (max-width: 767px) { .ebm-cal .fc .fc-toolbar { flex-wrap: wrap; gap: 6px; } .ebm-cal .fc .fc-toolbar-title { font-size: 1.1rem; } }

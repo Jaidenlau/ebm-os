@@ -27,3 +27,21 @@ export async function checkNowAction() {
   revalidatePath("/");
   revalidatePath("/money");
 }
+
+// What Earl did with a bill. Marking paid also stops any alert for it.
+export async function billAction(id: string, action: "paid" | "checked" | "dismiss" | "unpaid") {
+  await requireSession();
+  const { getDb, schema } = await import("@/db");
+  const { eq } = await import("drizzle-orm");
+  const { log } = await import("@/lib/activity");
+  const db = await getDb();
+  const now = new Date();
+  const set =
+    action === "paid" ? { paidAt: now, status: "paid", alertedAt: now, alertedFor: "paid" }
+    : action === "unpaid" ? { paidAt: null, status: "new" }
+    : action === "checked" ? { checkedAt: now, alertedAt: now, alertedFor: "checked" }
+    : { dismissedAt: now, alertedAt: now, alertedFor: "dismissed" };
+  await db.update(schema.invoices).set(set).where(eq(schema.invoices.id, id));
+  await log("earl", `bill.${action}`, { id });
+  revalidatePath("/money");
+}

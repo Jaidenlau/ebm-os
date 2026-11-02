@@ -74,6 +74,8 @@ export const scheduleItems = pgTable(
     calendarId: text("calendar_id"),
     duplicateOf: text("duplicate_of"),
     decidedAt: timestamp("decided_at", { withTimezone: true }),
+    confirmedAt: timestamp("confirmed_at", { withTimezone: true }), // Earl said "yes, that's right"
+    source: text("source").default("email").notNull(), // email | manual (added by Earl on the site)
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => [uniqueIndex("schedule_items_fp_idx").on(t.fingerprint), index("schedule_items_status_idx").on(t.status)],
@@ -109,6 +111,9 @@ export const invoices = pgTable(
     xeroMatch: jsonb("xero_match").$type<{ tenant: string; invoiceId: string; status: string; number?: string; baseline?: boolean } | null>(),
     status: text("status").default("new").notNull(), // new | in_xero | not_in_xero | paid
     alertedAt: timestamp("alerted_at", { withTimezone: true }),
+    paidAt: timestamp("paid_at", { withTimezone: true }), // Earl marked it paid
+    checkedAt: timestamp("checked_at", { withTimezone: true }), // Earl looked at it and it's fine
+    dismissedAt: timestamp("dismissed_at", { withTimezone: true }), // Earl said it isn't his / not a bill
     // Why the last alert went out (final | due | large | currency | unreadable), or baseline/twin when none should.
     alertedFor: text("alerted_for"),
     receivedAt: timestamp("received_at", { withTimezone: true }).notNull(),

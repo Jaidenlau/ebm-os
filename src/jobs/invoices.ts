@@ -22,7 +22,7 @@ export function alertThresholdUsd() {
 
 // Alert reasons, weakest to strongest. A bill is alerted again only if it gets MORE urgent
 // (e.g. a final notice for a bill first seen as a normal invoice). baseline/twin rows never alert.
-export const REASON_RANK: Record<string, number> = { unreadable: 1, currency: 1, large: 2, due: 3, final: 4, twin: 9, baseline: 9 };
+export const REASON_RANK: Record<string, number> = { unreadable: 1, currency: 1, large: 2, due: 3, final: 4, twin: 9, baseline: 9, paid: 9, checked: 9, dismissed: 9 };
 export const rankOf = (r: string | null | undefined) => (r ? REASON_RANK[r] ?? 0 : 0);
 
 // Pure: does this bill deserve an instant alert, and why?
@@ -34,6 +34,7 @@ export function shouldAlert(
   watchingSince: Date | null = null,
 ): { yes: boolean; why: string } {
   if (!OWED.has(inv.kind)) return { yes: false, why: "not a request to pay" };
+  if ((inv as { paidAt?: Date | null; dismissedAt?: Date | null }).paidAt || (inv as { dismissedAt?: Date | null }).dismissedAt) return { yes: false, why: "dealt with" };
   // Bills from before the system started watching (the first 30-day read) are history, not news.
   if (watchingSince && (inv.lastSeenAt ?? inv.receivedAt).getTime() < watchingSince.getTime()) return { yes: false, why: "before watching began" };
   const h48 = now.getTime() - 48 * 3600_000;
