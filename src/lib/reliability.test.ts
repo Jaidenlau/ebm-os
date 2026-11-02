@@ -268,3 +268,16 @@ describe("attachments and bodies that used to be missed", () => {
     expect(flatten(m).text).toContain("EUR 48,200.00");
   });
 });
+
+describe("flights use the airports' own clocks", () => {
+  it("a Nashville departure is on Nashville time even if the AI says Sydney", () => {
+    const r = verifyItem(
+      { title: "Flight BA222 BNA-LHR", kind: "travel", start: "2026-11-02T18:40", end: "2026-11-03T08:50", allDay: false, timezone: "Australia/Sydney", endTimezone: null, location: null, sourceName: "email body", sourceQuote: "BA222 British Airways BNA -> LHR 18:40 - 08:50", dateQuote: "2 November", confidence: 90 },
+      [{ name: "email body", text: "Monday 2 November\nBA222 British Airways BNA -> LHR 18:40 - 08:50" }],
+      new Date("2026-10-20T00:00:00Z"),
+      new Date("2026-10-20T00:00:00Z"),
+    );
+    expect(r.item).toMatchObject({ timezone: "America/Chicago", endTimezone: "Europe/London" });
+    expect(toInstant(r.item!.start, r.item!.timezone).toISOString()).toBe("2026-11-03T00:40:00.000Z");
+  });
+});

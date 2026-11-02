@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { env } from "./env";
 import { quoteFound, checkEvidence, amountInText, familyKey, norm, normalizeCurrency } from "./verify";
 import { recordUsage } from "./ai-usage";
+import { routeIn } from "./airports";
 
 export { quoteFound } from "./verify";
 
@@ -146,6 +147,15 @@ export function verifyItem(it: Item, sources: Source[], sentAt: Date, now = new 
   let confidence = it.confidence;
   let timezone = it.timezone;
   let title = it.title;
+  let endTimezone = it.endTimezone && validZone(it.endTimezone) ? it.endTimezone : null;
+  // Flights: the airports decide the clocks, not the AI. Times are written in each airport's local time.
+  if (it.kind === "travel") {
+    const route = routeIn(`${it.title} ${it.sourceQuote}`);
+    if (route) {
+      timezone = route.fromZone;
+      if (route.toZone) endTimezone = route.toZone;
+    }
+  }
   if (!validZone(timezone)) {
     // We don't know which clock the time is on: keep the day (that is certain), show the written time in
     // the title, and mark it (check), rather than putting it in hours off.
@@ -155,7 +165,6 @@ export function verifyItem(it: Item, sources: Source[], sentAt: Date, now = new 
     start = start.slice(0, 10);
     end = end ? end.slice(0, 10) : null;
   }
-  const endTimezone = it.endTimezone && validZone(it.endTimezone) ? it.endTimezone : null;
 
   const dateQuoteFound = !!it.dateQuote && sources.some((s) => quoteFound(s.text, it.dateQuote!));
   const ev = checkEvidence({ start, end, allDay: it.allDay || !start.includes("T"), quote: it.sourceQuote, dateQuote: it.dateQuote, dateQuoteFound });
