@@ -1,7 +1,7 @@
 // Admin only (Authorization: Bearer <APP_PASSWORD>). Lets Autoploy operate production from the
 // command line without shell access and without copying keys between machines.
 import { timingSafeEqual } from "node:crypto";
-import { and, eq, gte, notInArray, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, notInArray, sql } from "drizzle-orm";
 import { env } from "@/lib/env";
 import { saveConnection, markOk, listConnections } from "@/connectors/vault";
 import * as google from "@/connectors/google";
@@ -125,6 +125,20 @@ export async function POST(req: Request) {
       case "invoice-list": {
         const rows = await db.select().from(schema.invoices).orderBy(schema.invoices.receivedAt).limit(Number(body.limit ?? 300));
         return Response.json(rows.map((r) => ({ source: r.source, vendor: r.vendor, amount: r.amount, currency: r.currency, usd: r.usdApprox && Math.round(r.usdApprox), due: r.dueDate, billTo: r.billTo, entity: r.entity, kind: r.kind, verified: r.verified, status: r.status, alerted: !!r.alertedAt, received: r.receivedAt, quote: r.quote?.slice(0, 60) })));
+      }
+      case "reread": {
+        // Read these emails again from scratch (e.g. after a better reader). Dates not yet in the
+        // calendar are cleared first so nothing is doubled; bills keep their alert history by fingerprint.
+        const ids = (body.emailIds as string[]) ?? [];
+        if (!ids.length) throw new Error("emailIds required");
+        await db.delete(schema.scheduleItems).where(and(inArray(schema.scheduleItems.emailId, ids), eq(schema.scheduleItems.status, "new")));
+        await db.delete(schema.invoices).where(and(inArray(schema.invoices.emailId, ids), eq(schema.invoices.source, "email")));
+        const r = await db.update(schema.emails).set({ status: "retry", attempts: 0 }).where(inArray(schema.emails.id, ids)).returning({ id: schema.emails.id });
+        return Response.json({ ok: true, reread: r.length });
+      }
+      case "emails-with-items": {
+        const rows = await db.execute(sql`select email_id, count(*)::int n from schedule_items group by email_id having count(*) >= ${Number(body.min ?? 5)}`);
+        return Response.json(rows.rows);
       }
       case "requeue-failed": {
         // Give emails that failed 3 times a fresh set of tries (e.g. after fixing whatever broke them).

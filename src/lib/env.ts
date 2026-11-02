@@ -52,6 +52,9 @@ export const env = {
     return req("ANTHROPIC_API_KEY");
   },
   aiModel: process.env.AI_MODEL ?? "claude-sonnet-5-5",
+  // Timetables and itineraries (many times in one document) go to the stronger model: in a side-by-side
+  // test on his real email the cheap model missed about 1 in 10 timetable rows; bills came out the same.
+  aiModelDense: process.env.AI_MODEL_DENSE ?? "claude-sonnet-5-5",
   // Reads scanned PDFs and photos; defaults to the main model.
   get transcribeModel() {
     return process.env.TRANSCRIBE_MODEL ?? this.aiModel;

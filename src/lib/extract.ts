@@ -2,7 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import { createHash } from "node:crypto";
 import { env } from "./env";
-import { quoteFound, checkEvidence, amountInText, familyKey, norm, normalizeCurrency } from "./verify";
+import { quoteFound, checkEvidence, amountInText, familyKey, norm, normalizeCurrency, timesInText } from "./verify";
 import { recordUsage } from "./ai-usage";
 import { routeIn } from "./airports";
 
@@ -211,7 +211,9 @@ export function verifyInvoice(inv: Invoice, sources: Source[]): FoundInvoice {
 export async function extractEmail(input: { subject: string; from: string; sentAt: Date; sources: Source[] }, opts: AiOpts = {}) {
   const { text, truncated } = corpus(input.sources);
   const user = `Email subject: ${input.subject}\nFrom: ${input.from}\nSent: ${input.sentAt.toISOString()}\n\n${text}`;
-  const out = await callTool(SYSTEM(), user, "report", OutputSchema, opts);
+  // Schedule-heavy emails (8+ clock times: timetables, itineraries) get the stronger model.
+  const model = opts.model ?? (timesInText(text).length >= 8 ? env.aiModelDense : env.aiModel);
+  const out = await callTool(SYSTEM(), user, "report", OutputSchema, { model });
   const items: FoundItem[] = [];
   const dropped: { title: string; reason: string }[] = [];
   const seen = new Set<string>();
