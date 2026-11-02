@@ -1,0 +1,46 @@
+import Anthropic from "@anthropic-ai/sdk";
+import { env } from "@/lib/env";
+import { upcoming } from "./views";
+import { recentInvoices } from "./invoices";
+import { buildBrief, briefText } from "./brief";
+import { fmtWhen } from "@/lib/format";
+import { recordUsage } from "@/lib/ai-usage";
+import { log } from "@/lib/activity";
+
+// "What's due this week?" "When's my flight to Milan?" Answers come ONLY from what EBM OS holds
+// (his calendar, his bills, today's brief), in a few plain sentences, with the email links.
+// Cheap model; a question costs a fraction of a cent.
+
+const money = (n: number | null, c: string | null) => (n == null ? "amount unclear" : `${c ?? ""} ${n.toLocaleString("en-GB", { maximumFractionDigits: 2 })}`.trim());
+
+export async function context(): Promise<string> {
+  const [items, bills, brief] = await Promise.all([upcoming(180), recentInvoices(45), buildBrief()]);
+  const cal = items
+    .slice(0, 250)
+    .map((i) => `- ${fmtWhen(i.startAt, i.endAt, i.allDay, i.timezone)} (${i.timezone}) | ${i.title} | ${i.kind}${i.location ? ` | ${i.location}` : ""} | from email "${i.emailSubject}"${i.emailFrom ? ` (${i.emailFrom})` : ""} | ${i.sourceLink}`)
+    .join("\n");
+  const inv = bills
+    .filter((b) => !b.dismissedAt)
+    .map((b) => `- ${b.vendor} | ${money(b.amount, b.currency)} | ${b.kind}${b.finalNotice ? " FINAL NOTICE" : ""} | due ${b.dueDate ?? "not stated"} | ${b.paidAt ? "marked paid" : b.status === "in_xero" ? "in Xero, unpaid" : b.status === "not_in_xero" ? "not in Xero" : "unpaid"}${b.entity ? ` | ${b.entity}` : ""} | arrived ${b.receivedAt.toISOString().slice(0, 10)}${b.sourceLink ? ` | ${b.sourceLink}` : ""}`)
+    .join("\n");
+  return `TODAY'S BRIEF\n${briefText(brief)}\n\nCALENDAR (next 6 months, soonest first)\n${cal || "(nothing)"}\n\nBILLS (last 45 days)\n${inv || "(none)"}`;
+}
+
+const SYSTEM = `You are EBM OS, the assistant for ${env.principal}, a racing driver and team owner. Answer his question using ONLY the records below. Be short: one to four plain sentences, no bullet points unless he asks for a list, no headings. Give dates as "Wed 5 Nov, 10:30". Give money with its currency. When you mention something from an email, put its link on its own line after the sentence. If the records don't contain the answer, say so in one sentence and suggest where he could look. Never invent dates, amounts or names. Today is ${new Date().toISOString().slice(0, 10)} (${env.timezone}).`;
+
+export async function ask(question: string, history: { role: "user" | "assistant"; content: string }[] = []): Promise<string> {
+  const client = new Anthropic({ apiKey: env.anthropicApiKey, maxRetries: 2 });
+  const records = await context();
+  const res = await client.messages
+    .stream({
+      model: env.aiModel,
+      max_tokens: 600,
+      system: [{ type: "text", text: SYSTEM }, { type: "text", text: `RECORDS\n${records}` }],
+      messages: [...history.slice(-6), { role: "user", content: question }],
+    })
+    .finalMessage();
+  recordUsage(`${env.aiModel} ask`, res.usage);
+  const text = res.content.map((c) => (c.type === "text" ? c.text : "")).join("").trim();
+  await log("earl", "ask", { question: question.slice(0, 200) });
+  return text;
+}
