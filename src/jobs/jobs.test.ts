@@ -168,7 +168,7 @@ describe("system emails to Autoploy stay calm", () => {
   });
 });
 
-import { routeFor } from "./hubdoc";
+import { routeFor, isOwnInvoice } from "./hubdoc";
 describe("which company's Hubdoc a bill goes to", () => {
   it("reads the bill-to name", () => {
     expect(routeFor("Earl Bamber Motorsport Pte Ltd")?.entity).toBe("EBM Asia");
@@ -179,6 +179,11 @@ describe("which company's Hubdoc a bill goes to", () => {
     expect(routeFor("PIONEER PTE. LTD.")?.entity).toBe("Pioneer Pte Ltd");
     expect(routeFor("Earl Bamber")).toBeNull(); // a person, not a company: wait for Earl to say
     expect(routeFor(null)).toBeNull();
+  });
+  it("EBM's own outgoing invoices are sales, not bills", () => {
+    expect(isOwnInvoice("Earl Bamber Motorsport")).toBe(true);
+    expect(isOwnInvoice("Pioneer Sport LLC")).toBe(true);
+    expect(isOwnInvoice("Porsche Motorsport Asia Pacific")).toBe(false);
   });
   it("Australia has no address yet, so its bills wait", () => {
     expect(routeFor("EBM Australia Pty Ltd")?.address).toBeNull();

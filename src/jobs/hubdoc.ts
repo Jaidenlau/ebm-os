@@ -36,6 +36,12 @@ export function routeFor(billTo: string | null | undefined, list: Route[] = DEFA
   return null;
 }
 
+// An invoice ISSUED by one of Earl's companies is a sale, not a bill: it never goes to Hubdoc.
+export function isOwnInvoice(vendor: string, list: Route[] = DEFAULT_ROUTES): boolean {
+  const v = norm(vendor);
+  return list.some((r) => r.aliases.some((a) => v.includes(norm(a)))) || /\bpioneer\b/.test(v) || /earl bamber/.test(v);
+}
+
 export function forwardingEnabled() {
   return process.env.HUBDOC_FORWARD === "true";
 }
@@ -60,6 +66,12 @@ export async function forwardBills(opts: { only?: string; force?: { id: string; 
 
   for (const inv of rows) {
     if (opts.only && inv.id !== opts.only) continue;
+    if (isOwnInvoice(inv.vendor, list) && !opts.force) {
+      // Intercompany (EBM Australia billing EBM Asia) is a real bill for the receiving company; skip only
+      // when the receiver isn't one of ours either.
+      const r = routeFor(inv.billTo, list);
+      if (!r || norm(inv.vendor).includes(norm(r.entity))) { out.waiting++; continue; }
+    }
     const route = opts.force ? list.find((r) => r.entity === opts.force!.entity) ?? null : routeFor(inv.billTo, list);
     if (!route) { out.waiting++; continue; }
     if (!route.address) { out.noAddress++; continue; }

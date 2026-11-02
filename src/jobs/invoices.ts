@@ -7,6 +7,10 @@ import { alert, opsAlert } from "@/lib/alerts";
 import { norm, similarity, toUsd, ymdInZone, addDaysYmd } from "@/lib/verify";
 import { env } from "@/lib/env";
 import { log } from "@/lib/activity";
+import { isOwnInvoice, routeFor } from "./hubdoc";
+
+// An invoice one of Earl's companies SENT (to a customer) is income, not a bill to pay.
+export const isSale = (inv: Pick<Inv, "source" | "vendor" | "billTo">) => inv.source === "email" && isOwnInvoice(inv.vendor) && !routeFor(inv.billTo);
 
 // Money. Two independent nets so a big bill can't slip past:
 //   1. every email is read by AI (ingest), with a rules-based second pass;
@@ -104,6 +108,7 @@ export async function overdueAlerts(olderThanMs = 10 * 60_000): Promise<number> 
   const cutoff = Date.now() - olderThanMs;
   const since = await watchingSince();
   return (await alertCandidates()).filter((inv) => {
+    if (isSale(inv)) return false;
     const d = shouldAlert(inv, new Date(), since);
     return d.yes && rankOf(inv.alertedFor) < rankOf(d.why) && inv.createdAt.getTime() < cutoff && (inv.lastSeenAt ?? inv.receivedAt).getTime() < cutoff;
   }).length;
@@ -131,6 +136,7 @@ export async function alertPending(): Promise<number> {
     let sent = 0;
     const since = await watchingSince();
     for (const inv of await alertCandidates()) {
+      if (isSale(inv)) continue;
       const d = shouldAlert(inv, new Date(), since);
       if (!d.yes || rankOf(inv.alertedFor) >= rankOf(d.why)) continue;
       // Same bill already alerted through its Xero copy (or the other way round): don't say it twice.

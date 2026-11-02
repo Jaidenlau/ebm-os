@@ -1,5 +1,6 @@
 import { and, eq, gte, inArray } from "drizzle-orm";
 import { env } from "@/lib/env";
+import { isSale } from "./invoices";
 import { getDb, schema } from "@/db";
 import { listConnections } from "@/connectors/vault";
 import * as google from "@/connectors/google";
@@ -76,7 +77,7 @@ export async function buildBrief(now = new Date()): Promise<Brief> {
   const since = new Date(now.getTime() - 24 * 3600_000);
   const added = await db.select().from(schema.scheduleItems).where(and(eq(schema.scheduleItems.status, "added"), gte(schema.scheduleItems.decidedAt, since)));
   const bills = (await db.select().from(schema.invoices).where(and(gte(schema.invoices.createdAt, since), inArray(schema.invoices.kind, ["invoice", "bill", "payment_request", "reminder", "statement"])))).filter(
-    (b) => !(b.xeroMatch as { baseline?: boolean } | null)?.baseline && !b.paidAt && !b.dismissedAt, // not history, not already dealt with
+    (b) => !(b.xeroMatch as { baseline?: boolean } | null)?.baseline && !b.paidAt && !b.dismissedAt && !isSale(b), // not history, not dealt with, not our own invoice
   );
   const notInXero = await db.select().from(schema.invoices).where(eq(schema.invoices.status, "not_in_xero"));
   const recentMail = await db.select({ notes: schema.emails.notes, kinds: schema.emails.kinds, subject: schema.emails.subject, from: schema.emails.from }).from(schema.emails).where(gte(schema.emails.receivedAt, since));

@@ -3,7 +3,7 @@ import { recentInvoices } from "@/jobs/invoices";
 import { env } from "@/lib/env";
 import { ymdInZone } from "@/lib/verify";
 import Bills, { type BillRow } from "./Bills";
-import { routes } from "@/jobs/hubdoc";
+import { routes, isOwnInvoice, routeFor } from "@/jobs/hubdoc";
 
 export const dynamic = "force-dynamic";
 
@@ -16,7 +16,8 @@ const when = (d: Date) => new Intl.DateTimeFormat("en-GB", { timeZone: env.timez
 // Every bill in plain words: what it is, where it stands, what to do, how to check it.
 export function describe(i: Inv, today: string, entities: string[] = []): BillRow {
   const isReceipt = i.kind === "receipt";
-  const what = isReceipt ? "Paid" : i.kind === "statement" ? "Statement" : i.kind === "reminder" ? "Payment reminder" : i.kind === "payment_request" ? "Payment request" : "Bill";
+  const ours = i.source === "email" && isOwnInvoice(i.vendor) && !routeFor(i.billTo);
+  const what = ours ? "Your invoice to a customer" : isReceipt ? "Paid" : i.kind === "statement" ? "Statement" : i.kind === "reminder" ? "Payment reminder" : i.kind === "payment_request" ? "Payment request" : "Bill";
   const paid = !!i.paidAt || i.status === "paid";
   const checked = !!i.checkedAt;
   const parts: string[] = [];
@@ -56,7 +57,7 @@ export function describe(i: Inv, today: string, entities: string[] = []): BillRo
     arrived: when(i.receivedAt), via: i.source === "xero" ? "in Xero" : "by email",
     billTo: i.billTo, number: i.invoiceNumber, entity: i.entity, entityReason: i.entityReason, quote: i.quote, link: i.sourceLink,
     dueText, xeroText, paid, checked, verified: i.verified, isReceipt, whatToDo, howToCheck,
-    hubdoc: { sentTo: i.forwardedTo, error: i.forwardError, canSend: i.source === "email" && !!i.emailId && !i.forwardedTo, entities },
+    hubdoc: { sentTo: i.forwardedTo, error: i.forwardError, canSend: !ours && i.source === "email" && !!i.emailId && !i.forwardedTo, entities },
   };
 }
 
