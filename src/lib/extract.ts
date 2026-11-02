@@ -222,7 +222,11 @@ export async function extractEmail(input: { subject: string; from: string; sentA
     if (r.item) {
       const fp = fingerprint(r.item);
       if (seen.has(fp)) continue;
+      // One line of text, one start time: one event, even if the AI described it three ways.
+      const same = `${r.item.kind}|${r.item.start}|${norm(r.item.sourceQuote)}`;
+      if (seen.has(same)) { dropped.push({ title: it.title, reason: "same line and time as another item" }); continue; }
       seen.add(fp);
+      seen.add(same);
       items.push(r.item);
     } else dropped.push({ title: it.title, reason: r.dropped ?? "unknown" });
   }
