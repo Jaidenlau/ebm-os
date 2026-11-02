@@ -84,9 +84,16 @@ export default function Calendar({ timezone }: { timezone: string }) {
         <FullCalendar
           ref={ref}
           plugins={[dayGridPlugin, timeGridPlugin, listPlugin, interactionPlugin]}
-          initialView="dayGridMonth"
-          headerToolbar={{ left: "prev,next today", center: "title", right: "dayGridMonth,timeGridWeek,listMonth" }}
-          buttonText={{ today: "Today", month: "Month", week: "Week", list: "List" }}
+          initialView="listWeek"
+          headerToolbar={{ left: "prev,next today", center: "title", right: "listWeek,timeGridWeek,dayGridMonth" }}
+          buttonText={{ today: "Today", month: "Month", week: "Week", list: "This week" }}
+          views={{
+            listWeek: { listDayFormat: { weekday: "long", day: "numeric", month: "short" }, listDaySideFormat: false, noEventsContent: "Nothing this week" },
+            timeGridWeek: { slotMinTime: "06:00:00", slotMaxTime: "23:00:00", allDaySlot: true, dayHeaderFormat: { weekday: "short", day: "numeric" } },
+            dayGridMonth: { dayMaxEvents: 2 },
+          }}
+          slotDuration="01:00:00"
+          expandRows
           timeZone={timezone}
           firstDay={1}
           height="auto"

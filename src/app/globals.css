@@ -18,3 +18,13 @@ body {
 .ebm-cal .fc .fc-list-event:hover td { background: #fff4ec; }
 .ebm-cal .fc .fc-daygrid-day.fc-day-today .fc-daygrid-day-number { background: #ff741f; color: #fff; border-radius: 999px; width: 1.9rem; height: 1.9rem; display: inline-flex; align-items: center; justify-content: center; margin: 2px; }
 @media (max-width: 767px) { .ebm-cal .fc .fc-toolbar { flex-wrap: wrap; gap: 6px; } .ebm-cal .fc .fc-toolbar-title { font-size: 1.1rem; } }
+
+/* List view: one clean line per event, big enough to read on a phone */
+.ebm-cal .fc-list { border: 0; }
+.ebm-cal .fc .fc-list-day-cushion { background: #f5f5f7; font-weight: 700; font-size: 1rem; padding: 10px 14px; }
+.ebm-cal .fc .fc-list-event td { padding: 12px 14px; font-size: 1.05rem; }
+.ebm-cal .fc .fc-list-event-time { width: 7.5rem; color: #6e6e73; white-space: nowrap; }
+.ebm-cal .fc .fc-list-event-dot { border-width: 6px; }
+.ebm-cal .fc .fc-timegrid-slot { height: 2.6rem; }
+.ebm-cal .fc .fc-timegrid-event { font-size: 0.9rem; }
+.ebm-cal .fc .fc-daygrid-more-link { font-weight: 600; color: #ff741f; }
