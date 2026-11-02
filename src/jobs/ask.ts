@@ -6,6 +6,15 @@ import { buildBrief, briefText } from "./brief";
 import { fmtWhen } from "@/lib/format";
 import { recordUsage } from "@/lib/ai-usage";
 import { log } from "@/lib/activity";
+import { asksForPage, staffList, nameOf } from "./asks";
+import { gmailLink } from "@/connectors/google";
+
+async function waitingContext(): Promise<string> {
+  const [rows, staff] = await Promise.all([asksForPage(), staffList()]);
+  return rows
+    .map((a) => `- ${nameOf(a.person, staff)}${a.people.length > 1 ? ` (with ${a.people.slice(1).map((p) => nameOf(p, staff)).join(", ")})` : ""} | ${a.what} | asked ${a.askedAt.toISOString().slice(0, 10)}${a.dueDate ? ` | due ${a.dueDate}` : ""} | ${a.status}${a.repliedAt && a.status !== "waiting" ? ` ${a.repliedAt.toISOString().slice(0, 10)}` : ""}${a.emailId ? ` | ${gmailLink(a.emailId)}` : ""}`)
+    .join("\n");
+}
 
 // "What's due this week?" "When's my flight to Milan?" Answers come ONLY from what EBM OS holds
 // (his calendar, his bills, today's brief), in a few plain sentences, with the email links.
@@ -23,7 +32,8 @@ export async function context(): Promise<string> {
     .filter((b) => !b.dismissedAt)
     .map((b) => `- ${b.vendor} | ${money(b.amount, b.currency)} | ${b.kind}${b.finalNotice ? " FINAL NOTICE" : ""} | due ${b.dueDate ?? "not stated"} | ${b.paidAt ? "marked paid" : b.status === "in_xero" ? "in Xero, unpaid" : b.status === "not_in_xero" ? "not in Xero" : "unpaid"}${b.entity ? ` | ${b.entity}` : ""} | arrived ${b.receivedAt.toISOString().slice(0, 10)}${b.sourceLink ? ` | ${b.sourceLink}` : ""}`)
     .join("\n");
-  return `TODAY'S BRIEF\n${briefText(brief)}\n\nCALENDAR (next 6 months, soonest first)\n${cal || "(nothing)"}\n\nBILLS (last 45 days)\n${inv || "(none)"}`;
+  const waiting = await waitingContext().catch(() => "");
+  return `WAITING ON (what he asked his team for by email; status waiting = no answer yet)\n${waiting || "(nothing)"}\n\nTODAY'S BRIEF\n${briefText(brief)}\n\nCALENDAR (next 6 months, soonest first)\n${cal || "(nothing)"}\n\nBILLS (last 45 days)\n${inv || "(none)"}`;
 }
 
 const SYSTEM = `You are EBM OS, the assistant for ${env.principal}, a racing driver and team owner. Answer his question using ONLY the records below. Be short: one to four plain sentences, no bullet points unless he asks for a list, no headings. Give dates as "Wed 5 Nov, 10:30". Give money with its currency. When you mention something from an email, put its link on its own line after the sentence. If the records don't contain the answer, say so in one sentence and suggest where he could look. Never invent dates, amounts or names. Today is ${new Date().toISOString().slice(0, 10)} (${env.timezone}).`;

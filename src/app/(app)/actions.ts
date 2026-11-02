@@ -46,6 +46,28 @@ export async function billAction(id: string, action: "paid" | "checked" | "dismi
   revalidatePath("/money");
 }
 
+// "Waiting on": Earl closes, reopens or adds a request.
+export async function askAction(id: string, op: "done" | "drop" | "reopen" | "still_waiting") {
+  await requireSession();
+  const { setAskStatus } = await import("@/jobs/asks");
+  await setAskStatus(id, op);
+  revalidatePath("/waiting");
+}
+
+export async function askManyAction(ids: string[], op: "done") {
+  await requireSession();
+  const { setAskStatus } = await import("@/jobs/asks");
+  for (const id of ids.slice(0, 100)) await setAskStatus(id, op);
+  revalidatePath("/waiting");
+}
+
+export async function addAskAction(people: string[], what: string, due: string | null) {
+  await requireSession();
+  const { addAsk } = await import("@/jobs/asks");
+  await addAsk({ people, what, due });
+  revalidatePath("/waiting");
+}
+
 // Earl says which company a bill belongs to; it goes to that company's Hubdoc straight away.
 export async function sendToHubdocAction(id: string, entity: string) {
   await requireSession();

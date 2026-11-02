@@ -9,6 +9,7 @@ import { scannedMailboxes } from "./ingest";
 import { getSetting } from "@/lib/settings";
 import { checkHealth } from "./watchdog";
 import { log } from "@/lib/activity";
+import { waitingSummary } from "./asks";
 
 // The morning brief. Plain sentences, big type, nothing to click through unless he wants to.
 
@@ -23,6 +24,7 @@ export type Brief = {
   xeroBills: { company: string; currency: string; dueThisWeek: number; total: number; overdue: number; overdueTotal: number; biggest: { who: string; amount: number; due: string } | null }[];
   unreadable: string[];
   problems: string[];
+  waitingOn?: { people: { name: string; count: number; oldestDays: number; overdue: number }[]; repliedToday: number } | null;
 };
 
 const tfmt = (d: Date, zone: string) => new Intl.DateTimeFormat("en-GB", { timeZone: zone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(d);
@@ -108,6 +110,8 @@ export async function buildBrief(now = new Date()): Promise<Brief> {
     }
   }
 
+  const waitingOn = await waitingSummary(now).catch((e) => { problems.push(`Waiting-on list could not be read: ${(e as Error).message.slice(0, 100)}`); return null; });
+
   const health = await checkHealth().catch((e) => ({ problems: [`Health check failed: ${(e as Error).message}`] }));
 
   return {
@@ -120,6 +124,7 @@ export async function buildBrief(now = new Date()): Promise<Brief> {
     xeroBills,
     unreadable: [...maybeBills, ...new Set(recentMail.flatMap((m) => m.notes))].slice(0, 6),
     problems: [...problems, ...health.problems],
+    waitingOn,
   };
 }
 
@@ -146,11 +151,22 @@ export function briefLines(b: Brief) {
     money.push(`${c.company}: ${parts.join(". ")}.`);
   }
   if (money.length) out.push({ label: "Money", text: money.join(" ") });
+  const w = waitingLines(b);
+  if (w.length) out.push({ label: "Waiting on", text: w.join(". ") + "." });
   if (b.unreadable.length) out.push({ label: "Couldn't read", text: b.unreadable.join(". ") + ". Worth opening these yourself." });
   out.push({ label: "System", text: b.problems.length ? `Problem: ${b.problems.join(". ")}. Autoploy has been alerted.` : "Everything ran normally." });
   return out;
 }
 const money2 = money;
+
+// "Andrew: 3 with no answer, oldest 5 days, 1 late"
+export function waitingLines(b: Brief): string[] {
+  const w = b.waitingOn;
+  if (!w) return [];
+  const out = w.people.slice(0, 5).map((p) => `${p.name}: ${p.count} with no answer${p.count > 1 || p.oldestDays ? `, oldest ${p.oldestDays} day${p.oldestDays === 1 ? "" : "s"}` : ""}${p.overdue ? `, ${p.overdue} late` : ""}`);
+  if (w.repliedToday) out.push(`${w.repliedToday} answer${w.repliedToday > 1 ? "s" : ""} came in since yesterday`);
+  return out;
+}
 
 export function briefText(b: Brief): string {
   return [`EBM brief, ${dfmt(b.date, env.timezone)}`, "", ...briefLines(b).flatMap((l) => [`${l.label}: ${l.text}`, ""]), "Open EBM OS: " + (process.env.APP_URL ?? "")].join("\n");
@@ -177,6 +193,8 @@ export function briefHtml(b: Brief): string {
   }
   if (money.length) rows.push(row(b.newBills.length ? "New bills" : "Money", list(money)));
   if (b.added.count) rows.push(row("Added", esc(`${b.added.count} new date${b.added.count > 1 ? "s" : ""} in your calendar, e.g. ${b.added.examples.slice(0, 2).join(", ")}`)));
+  const wl = waitingLines(b);
+  if (wl.length) rows.push(row("Waiting on", list(wl)));
   if (b.unreadable.length) rows.push(row("Check", list(b.unreadable.slice(0, 3))));
   if (b.problems.length) rows.push(row("Problem", list(b.problems) + `<div style="color:#6e6e73">Autoploy has been told.</div>`));
 

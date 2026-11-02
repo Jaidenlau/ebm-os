@@ -153,6 +153,25 @@ export async function POST(req: Request) {
         }
         return Response.json({ ok: true, result: await forwardBills(body.force ? { force: body.force as { id: string; entity: string } } : {}) });
       }
+      case "asks": {
+        // Read Earl's sent email for requests to the team, then check for answers.
+        const { scanSent, markReplies } = await import("@/jobs/asks");
+        const sent = await scanSent({ budgetMs: Number(body.budgetMs ?? 600_000), windowQuery: body.windowQuery as string | undefined });
+        return Response.json({ ok: true, sent, answered: await markReplies() });
+      }
+      case "asks-list": {
+        const rows = await db.select().from(schema.asks).orderBy(schema.asks.askedAt).limit(Number(body.limit ?? 300));
+        return Response.json(rows.map((r) => ({ id: r.id, person: r.person, people: r.people, what: r.what, due: r.dueDate, asked: r.askedAt, status: r.status, replied: r.repliedAt, replyFrom: r.replyFrom, chased: r.chaseCount, fwd: r.fromForward, subject: r.subject?.slice(0, 60), quote: r.quote?.slice(0, 80) })));
+      }
+      case "asks-reset": {
+        // Read the sent mail again from scratch (e.g. after a better reader). Hand-added requests and
+        // anything Earl already closed are kept.
+        if (body.confirm !== "yes") throw new Error("confirm: yes required");
+        const a = await db.delete(schema.asks).where(and(eq(schema.asks.source, "email"), inArray(schema.asks.status, ["waiting", "replied"]))).returning({ id: schema.asks.id });
+        const m = await db.delete(schema.sentMail).returning({ id: schema.sentMail.id });
+        await db.execute(sql`delete from settings where key like 'wm-sent:%'`);
+        return Response.json({ ok: true, removedAsks: a.length, removedLedger: m.length });
+      }
       case "requeue-failed": {
         // Give emails that failed 3 times a fresh set of tries (e.g. after fixing whatever broke them).
         const r = await db.update(schema.emails).set({ status: "retry", attempts: 0 }).where(eq(schema.emails.status, "failed")).returning({ id: schema.emails.id });

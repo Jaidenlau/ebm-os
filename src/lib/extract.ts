@@ -107,7 +107,7 @@ function corpus(sources: Source[]): { text: string; truncated: boolean } {
 
 type AiOpts = { model?: string };
 
-async function callTool<T extends z.ZodType>(system: string, user: string, toolName: string, schema: T, opts: AiOpts = {}): Promise<z.infer<T>> {
+export async function callTool<T extends z.ZodType>(system: string, user: string, toolName: string, schema: T, opts: AiOpts = {}): Promise<z.infer<T>> {
   const model = opts.model ?? env.aiModel;
   const res = await client()
     .messages.stream({

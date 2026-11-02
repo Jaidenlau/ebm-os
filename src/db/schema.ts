@@ -127,6 +127,55 @@ export const invoices = pgTable(
   (t) => [uniqueIndex("invoices_fp_idx").on(t.fingerprint), index("invoices_received_idx").on(t.receivedAt)],
 );
 
+// What Earl asked his team for, and whether they came back to him.
+// status: waiting (no answer yet) | replied (one of them answered in the thread) | done | dropped (not a real request)
+export const asks = pgTable(
+  "asks",
+  {
+    id: text("id").primaryKey(),
+    source: text("source").default("email").notNull(), // email | manual
+    emailId: text("email_id"), // Earl's sent email
+    threadId: text("thread_id"),
+    subject: text("subject"),
+    person: text("person").notNull(), // email of the main person
+    people: jsonb("people").$type<string[]>().default([]).notNull(), // everyone it was asked of; an answer from any of them counts
+    what: text("what").notNull(),
+    quote: text("quote"),
+    fromForward: boolean("from_forward").default(false).notNull(), // Earl forwarded an email with no note
+    dueDate: text("due_date"),
+    askedAt: timestamp("asked_at", { withTimezone: true }).notNull(),
+    status: text("status").default("waiting").notNull(),
+    repliedAt: timestamp("replied_at", { withTimezone: true }),
+    replyEmailId: text("reply_email_id"),
+    replyFrom: text("reply_from"),
+    replySnippet: text("reply_snippet"),
+    chaseCount: integer("chase_count").default(0).notNull(), // times Earl asked again
+    lastChasedAt: timestamp("last_chased_at", { withTimezone: true }),
+    closedAt: timestamp("closed_at", { withTimezone: true }),
+    fingerprint: text("fingerprint").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [uniqueIndex("asks_fp_idx").on(t.fingerprint), index("asks_status_idx").on(t.status), index("asks_thread_idx").on(t.threadId)],
+);
+
+// Ledger of Earl's SENT email (separate from the inbox ledger). status: new | retry | done | skipped | failed
+export const sentMail = pgTable(
+  "sent_mail",
+  {
+    id: text("id").primaryKey(),
+    connectionId: text("connection_id").notNull(),
+    threadId: text("thread_id").notNull(),
+    subject: text("subject").default("").notNull(),
+    sentAt: timestamp("sent_at", { withTimezone: true }).notNull(),
+    status: text("status").default("new").notNull(),
+    attempts: integer("attempts").default(0).notNull(),
+    asks: integer("asks").default(0).notNull(),
+    error: text("error"),
+    scannedAt: timestamp("scanned_at", { withTimezone: true }),
+  },
+  (t) => [index("sent_mail_status_idx").on(t.status)],
+);
+
 // Small key/value store: watermarks, heartbeats, locks, calendar ids.
 export const settings = pgTable("settings", {
   key: text("key").primaryKey(),
