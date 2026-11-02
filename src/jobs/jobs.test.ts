@@ -6,6 +6,7 @@ beforeAll(() => {
 });
 
 import { eventPayload, findDuplicate } from "./calendar";
+import { opsDecision, opsMessage } from "./watchdog";
 import { shouldAlert, alertText, rankOf, sameBill } from "./invoices";
 import { normalizeCurrency, toUsd } from "@/lib/verify";
 import { invoiceSignals } from "./ingest";
@@ -126,5 +127,43 @@ describe("rules-based second net for bills", () => {
     expect(invoiceSignals("Hello", "Please find our factura attached", [])).toBe(true);
     expect(invoiceSignals("Docs", "", ["INV-2026-0042.pdf"])).toBe(true);
     expect(invoiceSignals("Monza timetable", "See you Friday", ["Timetable V2.pdf"])).toBe(false);
+  });
+});
+
+
+describe("system emails to Autoploy stay calm", () => {
+  const t = (h: number) => new Date(Date.UTC(2026, 10, 2, 0, 0) + h * 3600_000);
+  const AI = "AI unavailable since 12:05 UTC: Anthropic credit has run out, top it up";
+  it("one email when it breaks, nothing hourly, one reminder a day, one when fixed", () => {
+    let s = opsDecision(null, [AI], t(0));
+    expect(s.send).toBe("new");
+    for (const h of [1, 2, 5, 12, 23]) {
+      s = opsDecision(s.next, [AI], t(h));
+      expect(s.send).toBeNull();
+    }
+    s = opsDecision(s.next, [AI], t(24));
+    expect(s.send).toBe("reminder");
+    s = opsDecision(s.next, [], t(24.25));
+    expect(s.send).toBeNull();
+    s = opsDecision(s.next, [], t(24.75));
+    expect(s.send).toBe("fixed");
+    expect(s.next).toBeNull();
+  });
+  it("changing counts and a problem that comes and goes are not news; a new kind of problem is", () => {
+    let s = opsDecision(null, ["3 email(s) could not be read in the last 24h"], t(0));
+    s = opsDecision(s.next, ["4 email(s) could not be read in the last 24h"], t(1));
+    expect(s.send).toBeNull();
+    s = opsDecision(s.next, ["4 email(s) could not be read in the last 24h", "Xero: invalid_grant"], t(2));
+    expect(s.send).toBe("new");
+    s = opsDecision(s.next, ["4 email(s) could not be read in the last 24h"], t(3));
+    expect(s.send).toBeNull();
+    s = opsDecision(s.next, ["4 email(s) could not be read in the last 24h", "Xero: invalid_grant"], t(4));
+    expect(s.send).toBeNull();
+  });
+  it("messages are plain and say what happens next", () => {
+    const m = opsMessage("new", [AI], null);
+    expect(m.subject).toBe(`[EBM OS] Problem: ${AI}`);
+    expect(m.text).toContain("Nothing is lost");
+    expect(m.text).toContain("one reminder a day");
   });
 });

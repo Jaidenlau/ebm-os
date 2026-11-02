@@ -24,7 +24,7 @@ export async function register() {
     } catch (e) {
       const msg = (e as Error).message;
       console.error(`[${name}] failed:`, msg);
-      await opsAlert(`job:${name}`, `${name} failed`, msg.slice(0, 1000), true);
+      await opsAlert(`job:${name}`, `${name} failed`, msg.slice(0, 1000)); // once a day per job
     }
   };
 
@@ -34,7 +34,7 @@ export async function register() {
     } catch (e) {
       const msg = (e as Error).message;
       console.error(`[${name}] failed:`, msg);
-      await opsAlert(`job:${name}`, `${name} failed`, msg.slice(0, 1000), true);
+      await opsAlert(`job:${name}`, `${name} failed`, msg.slice(0, 1000)); // once a day per job
       return { error: msg.slice(0, 200) };
     }
   };

@@ -248,7 +248,7 @@ describe.skipIf(!process.env.INTEGRATION)("end to end", () => {
     expect((await emailRow("e2e-possible")).kinds).toContain("possible_invoice");
   });
 
-  it("AI out of credit: the email keeps its place, nothing is lost, Autoploy is told once", async () => {
+  it("AI out of credit: the email keeps its place and nothing is lost", async () => {
     const credit = new Error('400 {"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API."}}');
     ai.script.set("Invoice INV-2026-1187", [credit, credit, { items: [], invoices: [BIG] }]);
     const p = parsed("e2e-credit", "Invoice INV-2026-1187", BIG_TEXT);
@@ -258,7 +258,7 @@ describe.skipIf(!process.env.INTEGRATION)("end to end", () => {
     expect(row.status).toBe("new");
     expect(row.attempts).toBe(0); // outages don't use up the email's retries
     expect(await getSetting("ai:down")).not.toBeNull();
-    expect(mail.sent.filter((m) => m.subject.includes("AI is unavailable"))).toHaveLength(1); // once per hour, not per email
+    expect(mail.sent).toHaveLength(0); // no email per failed read: the watchdog reports the outage once
 
     // Credit is back.
     expect(await processParsed(CONN, p)).toEqual({ ok: true, items: 0, invoices: 1 });

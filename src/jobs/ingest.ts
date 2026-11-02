@@ -106,7 +106,11 @@ async function ingestLocked(opts: { dryRun?: boolean; budgetMs?: number; windowQ
           if (!opts.dryRun && !recorded) unfetched++;
           return { ok: false as const, error: msg, gaveUp: recorded ? `(could not be fetched from Gmail): ${msg.slice(0, 120)}\n  ${google.gmailLink(id)}` : undefined };
         });
-        if (res.ok) { r.processed++; r.items += res.items; r.invoices += res.invoices; }
+        if (res.ok) {
+          r.processed++; r.items += res.items; r.invoices += res.invoices;
+          // A long run working through a backlog still counts as "scanning" for the watchdog.
+          if (!opts.dryRun && r.processed % 20 === 0) await setSetting("ingest:lastOk", { at: new Date().toISOString(), busy: true });
+        }
         else {
           r.failed++;
           console.error(`[ingest] ${conn.label} ${id} failed: ${res.error}`);
@@ -250,7 +254,6 @@ export async function processParsed(conn: Connection, p: ParsedEmail, opts: { dr
       if (!opts.dryRun) {
         await db.update(schema.emails).set({ attempts: attempts - 1, status: "new", error: msg.slice(0, 300) }).where(eq(schema.emails.id, id));
         if (!(await getSetting("ai:down"))) await setSetting("ai:down", { since: new Date().toISOString(), reason: msg.slice(0, 200) });
-        await opsAlert("ai-down", "AI is unavailable: email reading has stopped", `${msg.slice(0, 300)}\n\nNothing is lost: every email waits in the queue and is read as soon as the AI works again.`, true);
       }
       throw new AiServiceError(msg);
     }
