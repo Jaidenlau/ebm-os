@@ -158,12 +158,32 @@ export function briefText(b: Brief): string {
 export function briefHtml(b: Brief): string {
   const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
   const url = process.env.APP_URL ?? "";
-  return `<div style="font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px 20px;color:#1c1c1e;font-size:19px;line-height:1.55">
-<p style="margin:0 0 22px;font-size:22px;font-weight:700">${dfmt(b.date, env.timezone)}</p>
-${briefLines(b)
-  .map((l) => `<p style="margin:0 0 18px"><b>${l.label}</b><br>${esc(l.text)}</p>`)
-  .join("\n")}
-${url ? `<p style="margin-top:28px"><a href="${url}" style="display:inline-block;background:#1c1c1e;color:#fff;padding:14px 22px;border-radius:10px;text-decoration:none;font-size:18px;font-weight:600">Open EBM OS</a></p>` : ""}
+  const z = env.timezone;
+  const row = (label: string, text: string, strong = false) =>
+    `<tr><td style="padding:14px 0;border-top:1px solid #e5e5ea;vertical-align:top;width:120px;color:#6e6e73;font-weight:600;font-size:15px;text-transform:uppercase;letter-spacing:.03em">${label}</td><td style="padding:14px 0 14px 12px;border-top:1px solid #e5e5ea;vertical-align:top;font-size:18px;line-height:1.5${strong ? ";font-weight:600" : ""}">${text}</td></tr>`;
+  const list = (items: string[]) => items.map((x) => `<div style="margin:0 0 6px">${esc(x)}</div>`).join("");
+  const ev = (e: BriefEvent) => (e.allDay ? e.title : `${tfmt(e.start, z)}  ${e.title}`);
+
+  const rows: string[] = [];
+  rows.push(row("Today", b.today.length ? list(b.today.map(ev)) : `<span style="color:#6e6e73">Nothing in the calendar</span>`));
+  rows.push(row("Tomorrow", b.tomorrow.length ? list(b.tomorrow.map(ev)) : `<span style="color:#6e6e73">Nothing in the calendar</span>`));
+  const money: string[] = [];
+  for (const nb of b.newBills.slice(0, 5)) money.push(`${nb.vendor}: ${money2(nb.amount, nb.currency)}${nb.dueDate ? `, due ${shortYmd(nb.dueDate)}` : ""}${nb.entity ? ` (${nb.entity})` : ""}`);
+  if (b.newBills.length > 5) money.push(`and ${b.newBills.length - 5} smaller ones`);
+  for (const x of b.notInXero.slice(0, 3)) money.push(`Not in Xero yet: ${x.vendor} ${money2(x.amount, x.currency)}`);
+  for (const c of b.xeroBills) {
+    money.push(`${c.company}: ${c.dueThisWeek ? `${c.dueThisWeek} due this week, ${money2(c.total, c.currency)}` : "nothing due this week"}${c.overdue ? `. ${c.overdue} overdue, ${money2(c.overdueTotal, c.currency)}` : ""}`);
+  }
+  if (money.length) rows.push(row(b.newBills.length ? "New bills" : "Money", list(money)));
+  if (b.added.count) rows.push(row("Added", esc(`${b.added.count} new date${b.added.count > 1 ? "s" : ""} in your calendar, e.g. ${b.added.examples.slice(0, 2).join(", ")}`)));
+  if (b.unreadable.length) rows.push(row("Check", list(b.unreadable.slice(0, 3))));
+  if (b.problems.length) rows.push(row("Problem", list(b.problems) + `<div style="color:#6e6e73">Autoploy has been told.</div>`));
+
+  return `<div style="font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;max-width:600px;margin:0 auto;padding:24px 20px;color:#1c1c1e">
+<p style="margin:0 0 6px;font-size:24px;font-weight:700">${dfmt(b.date, z)}</p>
+<p style="margin:0 0 18px;color:#6e6e73;font-size:15px">EBM OS morning brief</p>
+<table style="width:100%;border-collapse:collapse">${rows.join("")}</table>
+${url ? `<p style="margin-top:28px"><a href="${url}" style="display:inline-block;background:#1c1c1e;color:#fff;padding:13px 22px;border-radius:10px;text-decoration:none;font-size:17px;font-weight:600">Open EBM OS</a></p>` : ""}
 </div>`;
 }
 
