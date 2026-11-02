@@ -140,6 +140,10 @@ export async function POST(req: Request) {
         const rows = await db.execute(sql`select email_id, count(*)::int n from schedule_items group by email_id having count(*) >= ${Number(body.min ?? 5)}`);
         return Response.json(rows.rows);
       }
+      case "alerts-sent": {
+        const rows = await db.select().from(schema.alerts).orderBy(schema.alerts.sentAt).limit(Number(body.limit ?? 100));
+        return Response.json(rows.map((r) => ({ key: r.key, subject: r.subject, to: r.to, claimed: r.sentAt, delivered: r.deliveredAt })));
+      }
       case "requeue-failed": {
         // Give emails that failed 3 times a fresh set of tries (e.g. after fixing whatever broke them).
         const r = await db.update(schema.emails).set({ status: "retry", attempts: 0 }).where(eq(schema.emails.status, "failed")).returning({ id: schema.emails.id });

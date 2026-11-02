@@ -142,7 +142,8 @@ async function wipe() {
   }
   await db.delete(schema.emails).where(eq(schema.emails.connectionId, CONN_ID));
   await db.delete(schema.alerts).where(or(like(schema.alerts.to, "%@example.invalid")));
-  await db.delete(schema.settings).where(or(eq(schema.settings.key, `wm:${CONN_ID}`), eq(schema.settings.key, "ai:down"), like(schema.settings.key, "fetchfail:e2e-%"), eq(schema.settings.key, "lock:ingest"), eq(schema.settings.key, "lock:alerts"), eq(schema.settings.key, "alerts:lastSend")));
+  await db.delete(schema.settings).where(or(eq(schema.settings.key, `wm:${CONN_ID}`), eq(schema.settings.key, "ai:down"), like(schema.settings.key, "fetchfail:e2e-%"), eq(schema.settings.key, "lock:ingest"), eq(schema.settings.key, "lock:alerts"), eq(schema.settings.key, "alerts:lastSend"), eq(schema.settings.key, "alerts:watchingSince")));
+  await db.insert(schema.settings).values({ key: "alerts:watchingSince", value: new Date(Date.now() - 5 * 86_400_000).toISOString() }).onConflictDoUpdate({ target: schema.settings.key, set: { value: new Date(Date.now() - 5 * 86_400_000).toISOString() } });
   ai.script.clear();
   ai.calls.length = 0;
   mail.sent.length = 0;

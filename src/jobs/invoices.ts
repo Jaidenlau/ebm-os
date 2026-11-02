@@ -31,8 +31,11 @@ export const rankOf = (r: string | null | undefined) => (r ? REASON_RANK[r] ?? 0
 export function shouldAlert(
   inv: Pick<Inv, "kind" | "usdApprox" | "finalNotice" | "dueDate" | "receivedAt" | "amount" | "currency"> & { createdAt?: Date; lastSeenAt?: Date | null },
   now = new Date(),
+  watchingSince: Date | null = null,
 ): { yes: boolean; why: string } {
   if (!OWED.has(inv.kind)) return { yes: false, why: "not a request to pay" };
+  // Bills from before the system started watching (the first 30-day read) are history, not news.
+  if (watchingSince && (inv.lastSeenAt ?? inv.receivedAt).getTime() < watchingSince.getTime()) return { yes: false, why: "before watching began" };
   const h48 = now.getTime() - 48 * 3600_000;
   const seen = (inv.lastSeenAt ?? inv.receivedAt).getTime();
   const lateRead = (inv.createdAt?.getTime() ?? 0) >= h48 && inv.receivedAt.getTime() >= now.getTime() - 7 * 86_400_000;
@@ -98,10 +101,20 @@ export async function processNewInvoices() {
 // Bills that should have been alerted by now but weren't (used by the watchdog).
 export async function overdueAlerts(olderThanMs = 10 * 60_000): Promise<number> {
   const cutoff = Date.now() - olderThanMs;
+  const since = await watchingSince();
   return (await alertCandidates()).filter((inv) => {
-    const d = shouldAlert(inv);
+    const d = shouldAlert(inv, new Date(), since);
     return d.yes && rankOf(inv.alertedFor) < rankOf(d.why) && inv.createdAt.getTime() < cutoff && (inv.lastSeenAt ?? inv.receivedAt).getTime() < cutoff;
   }).length;
+}
+
+// When the system started watching this mailbox for real (set once, on the first run).
+async function watchingSince(): Promise<Date | null> {
+  const v = await getSetting<string>("alerts:watchingSince");
+  if (v) return new Date(v);
+  const now = new Date().toISOString();
+  await setSetting("alerts:watchingSince", now);
+  return new Date(now);
 }
 
 async function alertCandidates() {
@@ -115,8 +128,9 @@ export async function alertPending(): Promise<number> {
   const run = await withLease("alerts", 3 * 60_000, async () => {
     const db = await getDb();
     let sent = 0;
+    const since = await watchingSince();
     for (const inv of await alertCandidates()) {
-      const d = shouldAlert(inv);
+      const d = shouldAlert(inv, new Date(), since);
       if (!d.yes || rankOf(inv.alertedFor) >= rankOf(d.why)) continue;
       // Same bill already alerted through its Xero copy (or the other way round): don't say it twice.
       const twin = await findTwin(inv, inv.source === "email" ? "xero" : "email");

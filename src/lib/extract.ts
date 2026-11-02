@@ -242,11 +242,15 @@ export async function extractInvoicesOnly(input: { subject: string; from: string
   return dedupeInvoices(out.invoices.map((i) => verifyInvoice(i, input.sources)));
 }
 
+// Within ONE email, the same vendor and amount is the same bill, whatever number the AI read off each
+// attached copy (the same PDF is often attached twice). Different amounts stay separate bills.
 function dedupeInvoices(list: FoundInvoice[]): FoundInvoice[] {
   const out: FoundInvoice[] = [];
   for (const i of list) {
-    const k = invoiceFingerprint(i);
-    if (!out.some((o) => invoiceFingerprint(o) === k)) out.push(i);
+    const k = `${norm(i.vendor).replace(/[^a-z0-9]/g, "").slice(0, 24)}|${i.amount ?? "?"}|${i.currency ?? "?"}|${i.kind === "receipt" ? "r" : ""}`;
+    const prev = out.find((o) => `${norm(o.vendor).replace(/[^a-z0-9]/g, "").slice(0, 24)}|${o.amount ?? "?"}|${o.currency ?? "?"}|${o.kind === "receipt" ? "r" : ""}` === k);
+    if (!prev) out.push(i);
+    else if (!prev.invoiceNumber && i.invoiceNumber) prev.invoiceNumber = i.invoiceNumber;
   }
   return out;
 }
