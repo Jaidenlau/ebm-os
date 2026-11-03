@@ -190,3 +190,17 @@ describe("which company's Hubdoc a bill goes to", () => {
     expect(routeFor("EBM Asia")?.address).toContain("@app.hubdoc.com");
   });
 });
+
+describe("missing from Xero is only said about bills whose Xero we can see", () => {
+  it("EBM Asia / Australia bills yes; Pioneer, personal and EBM's own sales no", async () => {
+    const { xeroCheckable } = await import("./invoices");
+    const names = new Set(["EBM Asia", "EBM Australia"]);
+    const b = (vendor: string, billTo: string | null) => ({ source: "email", vendor, billTo });
+    expect(xeroCheckable(b("DHL Global Forwarding", "Earl Bamber Motorsport Pte Ltd"), names)).toBe(true);
+    expect(xeroCheckable(b("TorFX", "EBM Australia Pty Ltd"), names)).toBe(true);
+    expect(xeroCheckable(b("Google LLC", "Pioneer Sport LLC"), names)).toBe(false);
+    expect(xeroCheckable(b("Courtyard by Marriott", "Earl Bamber"), names)).toBe(false);
+    expect(xeroCheckable(b("Earl Bamber Motorsport", "Some Customer Ltd"), names)).toBe(false);
+    expect(xeroCheckable(b("EBM Australia Pty Ltd", "Earl Bamber Motorsport Pte"), names)).toBe(true); // intercompany
+  });
+});

@@ -259,16 +259,31 @@ async function findEmailTwin(x: Parameters<typeof sameBill>[0]) {
 }
 
 // Daily: email bills older than 3 days that never showed up in Xero get flagged for the brief.
+// Only a bill for a company whose Xero we can see can be "missing from Xero". Pioneer and personal bills,
+// and EBM's own invoices to customers, are never in the connected Xero, so they are not flagged.
+export function xeroCheckable(inv: Pick<Inv, "source" | "vendor" | "billTo">, tenantNames: Set<string>): boolean {
+  if (isSale(inv)) return false;
+  const r = routeFor(inv.billTo);
+  return !!r && tenantNames.has(r.entity);
+}
+
 export async function reconcileWithXero() {
   if (!xero.isTokenOwner()) return { skipped: "not the Xero owner" };
   const db = await getDb();
   const cutoff = new Date(Date.now() - 3 * 86_400_000);
-  const open = await db
-    .select()
-    .from(schema.invoices)
-    .where(and(eq(schema.invoices.source, "email"), eq(schema.invoices.status, "new"), lte(schema.invoices.receivedAt, cutoff), inArray(schema.invoices.kind, ["invoice", "bill", "payment_request"])));
-  if (!open.length) return { checked: 0, missing: 0 };
   const tenants = (await getSetting<xero.TenantInfo[]>("xero:tenants")) ?? [];
+  const names = new Set(tenants.map((t) => t.name));
+  // Undo earlier flags on bills that can't be checked.
+  for (const inv of await db.select().from(schema.invoices).where(eq(schema.invoices.status, "not_in_xero"))) {
+    if (!xeroCheckable(inv, names)) await db.update(schema.invoices).set({ status: "new" }).where(eq(schema.invoices.id, inv.id));
+  }
+  const open = (
+    await db
+      .select()
+      .from(schema.invoices)
+      .where(and(eq(schema.invoices.source, "email"), eq(schema.invoices.status, "new"), lte(schema.invoices.receivedAt, cutoff), inArray(schema.invoices.kind, ["invoice", "bill", "payment_request"])))
+  ).filter((inv) => xeroCheckable(inv, names));
+  if (!open.length) return { checked: 0, missing: 0 };
   const all: (xero.XeroInvoice & { tenant: string })[] = [];
   for (const t of tenants) (await xero.billsModifiedSince(t.tenantId, new Date(Date.now() - 150 * 86_400_000))).forEach((b) => all.push({ ...b, tenant: t.name }));
   let missing = 0;

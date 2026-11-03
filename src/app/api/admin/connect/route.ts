@@ -124,7 +124,7 @@ export async function POST(req: Request) {
       }
       case "invoice-list": {
         const rows = await db.select().from(schema.invoices).orderBy(schema.invoices.receivedAt).limit(Number(body.limit ?? 300));
-        return Response.json(rows.map((r) => ({ source: r.source, vendor: r.vendor, amount: r.amount, currency: r.currency, usd: r.usdApprox && Math.round(r.usdApprox), due: r.dueDate, billTo: r.billTo, entity: r.entity, kind: r.kind, verified: r.verified, status: r.status, alerted: !!r.alertedAt, received: r.receivedAt, quote: r.quote?.slice(0, 60) })));
+        return Response.json(rows.map((r) => ({ id: r.id, created: r.createdAt, emailId: r.emailId, source: r.source, vendor: r.vendor, amount: r.amount, currency: r.currency, usd: r.usdApprox && Math.round(r.usdApprox), due: r.dueDate, billTo: r.billTo, entity: r.entity, kind: r.kind, verified: r.verified, status: r.status, alerted: !!r.alertedAt, received: r.receivedAt, quote: r.quote?.slice(0, 60) })));
       }
       case "reread": {
         // Read these emails again from scratch (e.g. after a better reader). Dates not yet in the
