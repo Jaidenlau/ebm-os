@@ -83,11 +83,12 @@ export async function buildBrief(now = new Date()): Promise<Brief> {
 
   const since = new Date(now.getTime() - 24 * 3600_000);
   const added = await db.select().from(schema.scheduleItems).where(and(eq(schema.scheduleItems.status, "added"), gte(schema.scheduleItems.decidedAt, since)));
-  const bills = (await db.select().from(schema.invoices).where(and(gte(schema.invoices.createdAt, since), inArray(schema.invoices.kind, ["invoice", "bill", "payment_request", "reminder", "statement"])))).filter(
+  const bills = (await db.select().from(schema.invoices).where(and(gte(schema.invoices.createdAt, since), gte(schema.invoices.receivedAt, new Date(now.getTime() - 4 * 86_400_000)), inArray(schema.invoices.kind, ["invoice", "bill", "payment_request", "reminder", "statement"])))).filter(
     (b) => !(b.xeroMatch as { baseline?: boolean } | null)?.baseline && !b.paidAt && !b.dismissedAt && !isSale(b), // not history, not dealt with, not our own invoice
   );
   const notInXero = await db.select().from(schema.invoices).where(eq(schema.invoices.status, "not_in_xero"));
   const recentMail = await db.select({ notes: schema.emails.notes, kinds: schema.emails.kinds, subject: schema.emails.subject, from: schema.emails.from }).from(schema.emails).where(gte(schema.emails.receivedAt, since));
+  // (A bill re-read later, e.g. after an outage, is not "new": it must also have arrived in the last few days.)
   // Emails that looked like a bill, but neither read found one: worth a human look.
   const maybeBills = recentMail.filter((m) => m.kinds.includes("possible_invoice") && !isAutomated(m.from, m.subject)).map((m) => `"${cleanTitle(m.subject).slice(0, 60)}" from ${m.from.replace(/<.*>/, "").trim() || m.from} looked like a bill, but I couldn't find one in it`);
 
