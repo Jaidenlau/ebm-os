@@ -11,7 +11,9 @@ import { log } from "@/lib/activity";
 // - only real bills (invoice / bill / payment_request) that arrived as an attachment, once each
 // - the entity comes from the bill-to name; if it can't be told, the bill waits and the page says so
 // - an entity with no Hubdoc address yet (EBM Australia) also waits
-// - nothing is sent unless HUBDOC_FORWARD=true, so the first batch can be checked by hand
+// - nothing is sent on its own until it is switched on (setting "hubdoc:on" = { since }), and then only
+//   bills that arrived AFTER the switch-on: older ones were already entered by hand, and sending them
+//   again would make duplicates. Earl can still send any single bill from the Bill Status page.
 
 export type Route = { entity: string; address: string | null; aliases: string[] };
 
@@ -42,8 +44,9 @@ export function isOwnInvoice(vendor: string, list: Route[] = DEFAULT_ROUTES): bo
   return list.some((r) => r.aliases.some((a) => v.includes(norm(a)))) || /\bpioneer\b/.test(v) || /earl bamber/.test(v);
 }
 
-export function forwardingEnabled() {
-  return process.env.HUBDOC_FORWARD === "true";
+export async function forwardingSince(): Promise<Date | null> {
+  const on = await getSetting<{ since: string }>("hubdoc:on");
+  return on?.since ? new Date(on.since) : null;
 }
 
 const FORWARDABLE = ["invoice", "bill", "payment_request"];
@@ -56,7 +59,9 @@ export async function forwardBills(opts: { only?: string; force?: { id: string; 
   const sender = process.env.BRIEF_FROM;
   if (!sender) return out;
   const list = await routes();
-  const since = new Date(Date.now() - 14 * 86_400_000);
+  const on = await forwardingSince();
+  if (!on && !opts.force) return out;
+  const since = new Date(Math.max(Date.now() - 14 * 86_400_000, on?.getTime() ?? 0));
   const rows = opts.force
     ? await db.select().from(schema.invoices).where(eq(schema.invoices.id, opts.force.id))
     : await db
@@ -75,7 +80,6 @@ export async function forwardBills(opts: { only?: string; force?: { id: string; 
     const route = opts.force ? list.find((r) => r.entity === opts.force!.entity) ?? null : routeFor(inv.billTo, list);
     if (!route) { out.waiting++; continue; }
     if (!route.address) { out.noAddress++; continue; }
-    if (!forwardingEnabled() && !opts.force) { out.waiting++; continue; }
     try {
       const [mail] = await db.select().from(schema.emails).where(eq(schema.emails.id, inv.emailId ?? ""));
       if (!mail) throw new Error("original email not in the ledger");

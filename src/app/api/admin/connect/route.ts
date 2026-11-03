@@ -149,8 +149,11 @@ export async function POST(req: Request) {
         if (body.preview) {
           const list = await routes();
           const rows = await db.select().from(schema.invoices).where(and(eq(schema.invoices.source, "email"), gte(schema.invoices.receivedAt, new Date(Date.now() - 14 * 86_400_000))));
-          return Response.json(rows.filter((r) => ["invoice", "bill", "payment_request"].includes(r.kind)).map((r) => ({ vendor: r.vendor, amount: r.amount, currency: r.currency, billTo: r.billTo, route: routeFor(r.billTo, list)?.entity ?? null, forwarded: r.forwardedTo, err: r.forwardError })));
+          return Response.json(rows.filter((r) => ["invoice", "bill", "payment_request"].includes(r.kind)).map((r) => ({ id: r.id, received: r.receivedAt, emailId: r.emailId, vendor: r.vendor, amount: r.amount, currency: r.currency, billTo: r.billTo, route: routeFor(r.billTo, list)?.entity ?? null, forwarded: r.forwardedTo, err: r.forwardError })));
         }
+        if (body.on === true) await setSetting("hubdoc:on", { since: new Date().toISOString() });
+        if (body.on === false) await setSetting("hubdoc:on", null);
+        if (body.on !== undefined) return Response.json({ ok: true, on: await getSetting("hubdoc:on") });
         return Response.json({ ok: true, result: await forwardBills(body.force ? { force: body.force as { id: string; entity: string } } : {}) });
       }
       case "asks": {
