@@ -12,6 +12,7 @@ async function logout() {
 // Big type throughout; one line per item; details behind a tap.
 const NAV = [
   { href: "/", label: "Calendar" },
+  { href: "/needs", label: "Needs you" },
   { href: "/ask", label: "Ask" },
   { href: "/upcoming", label: "Coming up" },
   { href: "/money", label: "Bill Status" },

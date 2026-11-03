@@ -15,6 +15,7 @@ export async function register() {
   const { processNewInvoices, pollXero, reconcileWithXero } = await import("@/jobs/invoices");
   const { forwardBills } = await import("@/jobs/hubdoc");
   const { scanSent, markReplies } = await import("@/jobs/asks");
+  const { triageNew, closeReplied } = await import("@/jobs/triage");
   const { runWatchdog } = await import("@/jobs/watchdog");
   const { sendBrief } = await import("@/jobs/brief");
   const { opsAlert } = await import("@/lib/alerts");
@@ -49,7 +50,8 @@ export async function register() {
     const cal = await step("calendar", () => syncCalendar());
     // Last, so it never holds up a bill: what Earl asked the team for, and who has answered.
     const asks = await step("waiting-on", async () => ({ sent: await scanSent(), answered: await markReplies() }));
-    return { ingest: r, alerts, hubdoc, calendar: cal, asks };
+    const needs = await step("needs-you", async () => ({ triaged: await triageNew(), answered: await closeReplied() }));
+    return { ingest: r, alerts, hubdoc, calendar: cal, asks, needs };
   };
 
   new Cron("*/5 * * * *", { protect: true }, guard("mail", mailCycle));

@@ -10,6 +10,7 @@ import { getSetting } from "@/lib/settings";
 import { checkHealth } from "./watchdog";
 import { log } from "@/lib/activity";
 import { waitingSummary } from "./asks";
+import { openP1 } from "./triage";
 
 // The morning brief. Plain sentences, big type, nothing to click through unless he wants to.
 
@@ -24,6 +25,7 @@ export type Brief = {
   xeroBills: { company: string; currency: string; dueThisWeek: number; total: number; overdue: number; overdueTotal: number; biggest: { who: string; amount: number; due: string } | null }[];
   unreadable: string[];
   problems: string[];
+  needsYou?: { why: string; from: string; due: string | null }[];
   waitingOn?: { people: { name: string; count: number; oldestDays: number; overdue: number }[]; repliedToday: number } | null;
 };
 
@@ -110,6 +112,7 @@ export async function buildBrief(now = new Date()): Promise<Brief> {
     }
   }
 
+  const needsYou = await openP1().then((r) => r.map((x) => ({ why: x.why, from: x.from.replace(/<.*>/, "").replace(/"/g, "").trim(), due: x.dueDate }))).catch(() => []);
   const waitingOn = await waitingSummary(now).catch((e) => { problems.push(`Waiting-on list could not be read: ${(e as Error).message.slice(0, 100)}`); return null; });
 
   const health = await checkHealth().catch((e) => ({ problems: [`Health check failed: ${(e as Error).message}`] }));
@@ -125,6 +128,7 @@ export async function buildBrief(now = new Date()): Promise<Brief> {
     unreadable: [...maybeBills, ...new Set(recentMail.flatMap((m) => m.notes))].slice(0, 6),
     problems: [...problems, ...health.problems],
     waitingOn,
+    needsYou,
   };
 }
 
@@ -134,6 +138,7 @@ export function briefLines(b: Brief) {
   const z = env.timezone;
   const ev = (e: BriefEvent) => (e.allDay ? `${e.title} (all day)` : `${e.title} at ${tfmt(e.start, z)}`);
   const out: { label: string; text: string }[] = [];
+  if (b.needsYou?.length) out.push({ label: "Needs you", text: b.needsYou.map((n) => `${n.why}${n.due ? ` (by ${shortYmd(n.due)})` : ""}`).join(". ") + "." });
   out.push({ label: "Today", text: b.today.length ? join(b.today.map(ev)) + "." : "Nothing in the calendar." });
   out.push({ label: "Tomorrow", text: b.tomorrow.length ? join(b.tomorrow.map(ev)) + "." : "Nothing in the calendar." });
   if (b.added.count)
@@ -182,6 +187,7 @@ export function briefHtml(b: Brief): string {
   const ev = (e: BriefEvent) => (e.allDay ? e.title : `${tfmt(e.start, z)}  ${e.title}`);
 
   const rows: string[] = [];
+  if (b.needsYou?.length) rows.push(row("Needs you", list(b.needsYou.map((n) => `${n.why}${n.due ? ` (by ${shortYmd(n.due)})` : ""}`)), true));
   rows.push(row("Today", b.today.length ? list(b.today.map(ev)) : `<span style="color:#6e6e73">Nothing in the calendar</span>`));
   rows.push(row("Tomorrow", b.tomorrow.length ? list(b.tomorrow.map(ev)) : `<span style="color:#6e6e73">Nothing in the calendar</span>`));
   const money: string[] = [];

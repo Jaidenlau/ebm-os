@@ -68,6 +68,33 @@ export async function addAskAction(people: string[], what: string, due: string |
   revalidatePath("/waiting");
 }
 
+// "Needs you": close, dismiss or reopen an email; draft a reply or a hand-over; put its deadline in the calendar.
+export async function needsAction(id: string, status: "done" | "dismissed" | "open") {
+  await requireSession();
+  const { setTriageStatus } = await import("@/jobs/triage");
+  await setTriageStatus(id, status);
+  revalidatePath("/needs");
+}
+
+export async function draftAction(id: string, delegateTo: string | null, intent: string | null) {
+  await requireSession();
+  const { draftFor } = await import("@/jobs/triage");
+  try {
+    return await draftFor(id, { delegateTo, intent: intent?.slice(0, 500) ?? null });
+  } catch (e) {
+    const { isAiServiceError } = await import("@/lib/ai-errors");
+    throw new Error(isAiServiceError(e) ? "The AI is unavailable right now. Try again in a few minutes." : "Couldn't write the draft. Try again.");
+  }
+}
+
+export async function needsCalendarAction(id: string) {
+  await requireSession();
+  const { addDueToCalendar } = await import("@/jobs/triage");
+  const d = await addDueToCalendar(id);
+  revalidatePath("/");
+  return d;
+}
+
 // Earl says which company a bill belongs to; it goes to that company's Hubdoc straight away.
 export async function sendToHubdocAction(id: string, entity: string) {
   await requireSession();

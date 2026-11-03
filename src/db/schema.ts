@@ -176,6 +176,31 @@ export const sentMail = pgTable(
   (t) => [index("sent_mail_status_idx").on(t.status)],
 );
 
+// "Needs you": how much each email needs Earl himself. status: open | done | dismissed | replied (he answered it)
+export type TriageAction = { label: string; kind: "reply" | "delegate" | "calendar" | "pay" | "read"; who: string | null };
+export const emailTriage = pgTable(
+  "email_triage",
+  {
+    emailId: text("email_id").primaryKey(),
+    connectionId: text("connection_id").notNull(),
+    threadId: text("thread_id").notNull(),
+    receivedAt: timestamp("received_at", { withTimezone: true }).notNull(),
+    from: text("from_addr").notNull(),
+    subject: text("subject").notNull(),
+    priority: text("priority").notNull(), // P1 | P2 | P3
+    needsYou: boolean("needs_you").default(false).notNull(),
+    why: text("why").notNull(),
+    actions: jsonb("actions").$type<TriageAction[]>().default([]).notNull(),
+    dueDate: text("due_date"),
+    status: text("status").default("open").notNull(),
+    closedAt: timestamp("closed_at", { withTimezone: true }),
+    draft: text("draft"), // last reply drafted for him
+    source: text("source").default("ai").notNull(), // ai | rule (automated sender, no AI needed)
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index("email_triage_status_idx").on(t.status, t.priority), index("email_triage_thread_idx").on(t.threadId)],
+);
+
 // Small key/value store: watermarks, heartbeats, locks, calendar ids.
 export const settings = pgTable("settings", {
   key: text("key").primaryKey(),
