@@ -205,6 +205,28 @@ export const emailTriage = pgTable(
   (t) => [index("email_triage_status_idx").on(t.status, t.priority), index("email_triage_thread_idx").on(t.threadId)],
 );
 
+// Race weekends and tests. status: planned | confirmed | cancelled
+export type EventCar = { tab: string; driver: string | null };
+export type EventCrew = { email: string; name: string; role: string | null };
+export const events = pgTable(
+  "events",
+  {
+    id: text("id").primaryKey(),
+    name: text("name").notNull(),
+    series: text("series"),
+    venue: text("venue"),
+    startDate: text("start_date").notNull(), // YYYY-MM-DD
+    endDate: text("end_date").notNull(),
+    cars: jsonb("cars").$type<EventCar[]>().default([]).notNull(),
+    crew: jsonb("crew").$type<EventCrew[]>().default([]).notNull(),
+    notes: text("notes"),
+    status: text("status").default("planned").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index("events_start_idx").on(t.startDate)],
+);
+
 // Things Earl ticked off ("calendar:<id>", "gcal:<eventId>", "feed:<key>").
 export const ticks = pgTable("ticks", {
   key: text("key").primaryKey(),

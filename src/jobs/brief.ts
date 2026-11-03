@@ -13,6 +13,7 @@ import { waitingSummary } from "./asks";
 import { openP1 } from "./triage";
 import { fleetStatus } from "./fleet";
 import { currentWhereabouts } from "./location";
+import { listEvents } from "./events";
 import { lc } from "@/lib/fleet";
 import { isAutomated } from "@/lib/triage";
 
@@ -31,6 +32,7 @@ export type Brief = {
   problems: string[];
   needsYou?: { why: string; from: string; due: string | null }[];
   place?: string | null;
+  events?: string[];
   fleet?: { expired: string[]; soon: string[] } | null;
   waitingOn?: { people: { name: string; count: number; oldestDays: number; overdue: number }[]; repliedToday: number } | null;
 };
@@ -149,6 +151,10 @@ export async function buildBrief(now = new Date()): Promise<Brief> {
     needsYou,
     fleet,
     place: (await currentWhereabouts().catch(() => null))?.place ?? null,
+    events: (await listEvents().catch(() => []))
+      .filter((e) => e.daysAway >= 0 && (e.daysAway <= 14 || e.blocked))
+      .slice(0, 4)
+      .map((e) => `${e.name} ${e.daysAway === 0 ? "today" : `in ${e.daysAway} days`}: ${e.blocked ? `${e.checks.filter((c) => !c.ok).map((c) => c.tab).join(", ")} can't race` : `${e.cars.length} car${e.cars.length === 1 ? "" : "s"}, all legal`}`),
   };
 }
 
@@ -176,6 +182,7 @@ export function briefLines(b: Brief) {
     money.push(`${c.company}: ${parts.join(". ")}.`);
   }
   if (money.length) out.push({ label: "Money", text: money.join(" ") });
+  if (b.events?.length) out.push({ label: "Events", text: b.events.join(". ") + "." });
   const fl = fleetLines(b);
   if (fl.length) out.push({ label: "Fleet", text: fl.join(". ") + "." });
   const w = waitingLines(b);
@@ -230,6 +237,7 @@ export function briefHtml(b: Brief): string {
   }
   if (money.length) rows.push(row(b.newBills.length ? "New bills" : "Money", list(money)));
   if (b.added.count) rows.push(row("Added", esc(`${b.added.count} new date${b.added.count > 1 ? "s" : ""} in your calendar, e.g. ${b.added.examples.slice(0, 2).join(", ")}`)));
+  if (b.events?.length) rows.push(row("Events", list(b.events)));
   const fll = fleetLines(b);
   if (fll.length) rows.push(row("Fleet", list(fll)));
   const wl = waitingLines(b);

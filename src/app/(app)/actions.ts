@@ -96,6 +96,21 @@ export async function renewalOwnerAction(email: string) {
   revalidatePath("/", "layout");
 }
 
+export async function saveEventAction(input: import("@/jobs/events").EventInput) {
+  await requireSession();
+  const { saveEvent } = await import("@/jobs/events");
+  const id = await saveEvent(input);
+  revalidatePath("/", "layout");
+  return id;
+}
+
+export async function cancelEventAction(id: string) {
+  await requireSession();
+  const { deleteEvent } = await import("@/jobs/events");
+  await deleteEvent(id);
+  revalidatePath("/", "layout");
+}
+
 export async function whereAction(zone: string) {
   await requireSession();
   const { setWhereaboutsManual } = await import("@/jobs/location");

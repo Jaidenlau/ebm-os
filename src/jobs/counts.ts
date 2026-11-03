@@ -5,13 +5,14 @@ import { ymdInZone } from "@/lib/verify";
 import { fleetStatus } from "./fleet";
 import { isSale } from "./invoices";
 import { routeFor } from "./hubdoc";
+import { listEvents } from "./events";
 
 // The numbers next to the menu items: how many things on each page need him. Red = urgent.
 export async function navCounts() {
   const db = await getDb();
   const now = new Date();
   const today = ymdInZone(now, env.timezone);
-  const out: Partial<Record<"confirm" | "team" | "expiry" | "bills", { n: number; red: boolean }>> = {};
+  const out: Partial<Record<"confirm" | "team" | "expiry" | "events" | "bills", { n: number; red: boolean }>> = {};
 
   const triage = await db
     .select({ p: schema.emailTriage.priority })
@@ -29,6 +30,9 @@ export async function navCounts() {
     const soon = f.cars.filter((c) => c.state === "due30").length;
     out.expiry = { n: cant || soon, red: cant > 0 };
   }
+
+  const ev = (await listEvents().catch(() => [])).filter((e) => e.daysAway >= 0 && e.daysAway <= 60);
+  out.events = { n: ev.filter((e) => e.blocked).length || 0, red: ev.some((e) => e.blocked) };
 
   const bills = await db
     .select()

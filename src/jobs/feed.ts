@@ -7,6 +7,7 @@ import { upcoming } from "./views";
 import { fleetStatus } from "./fleet";
 import { staffList, nameOf } from "./asks";
 import { isSale } from "./invoices";
+import { listEvents } from "./events";
 
 // "Coming up": one list across everything, most urgent first. Calendar, emails to confirm, team tasks,
 // car parts, bills. Each line says what it is and links to where it can be dealt with; a tick takes it off.
@@ -76,6 +77,15 @@ export async function feed(now = new Date()): Promise<FeedItem[]> {
     if (cant.length && !ticked.has(key)) {
       out.push({ key, urgency: "now", when: "Now", tag: "Expiry", title: `${cant.length} car${cant.length > 1 ? "s" : ""} can't race: expired parts`, sub: cant.map((c) => c.car.tab).join(", "), href: "/expiry", external: false, sort: -1 });
     }
+  }
+
+  // Events: a car that can't race at an event in the next 60 days is "now"; an event this week is "soon".
+  for (const e of await listEvents().catch(() => [])) {
+    if (e.daysAway < 0 || e.daysAway > 60) continue;
+    const key = `feed:event:${e.id}:${e.blocked}`;
+    if (ticked.has(key)) continue;
+    if (e.blocked) out.push({ key, urgency: "now", when: e.daysAway === 0 ? "Today" : `In ${e.daysAway} days`, tag: "Expiry", title: `${e.name}: ${e.blocked} car${e.blocked > 1 ? "s" : ""} can't race`, sub: e.checks.filter((c) => !c.ok).map((c) => c.tab).join(", "), href: "/events", external: false, sort: e.daysAway });
+    else if (e.daysAway <= 7) out.push({ key, urgency: "soon", when: whenText(e.daysAway), tag: "Calendar", title: e.name, sub: `${e.cars.length} car${e.cars.length === 1 ? "" : "s"}, ${e.crew.length} crew${e.venue ? ` · ${e.venue}` : ""}`, href: "/events", external: false, sort: e.daysAway });
   }
 
   // Bills: final notices and anything unpaid due in the next 3 days.

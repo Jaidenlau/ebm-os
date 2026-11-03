@@ -116,3 +116,27 @@ export function partName(p: string): string {
 
 // "Fire extinguisher" -> "fire extinguisher", but "FT3 fuel tank" stays as it is.
 export const lc = (s: string) => s.replace(/^([A-Z])(?=[a-z])/, (c) => c.toLowerCase());
+
+// Is this car legal for an event? Every required part must still be in date on the first day; anything
+// running out within 30 days after the event is worth a warning (it can't be renewed at the track).
+export type CarCheck = { tab: string; ok: boolean; blockers: { part: string; expiry: string | null; why: string }[]; warnings: { part: string; expiry: string }[]; unknown: boolean };
+
+export function carCheck(car: Car | undefined, tab: string, start: string, end: string): CarCheck {
+  if (!car) return { tab, ok: false, blockers: [{ part: "Details", expiry: null, why: "missing from the vehicle data sheet" }], warnings: [], unknown: true };
+  if (car.empty) return { tab, ok: false, blockers: [{ part: "Details", expiry: null, why: "missing from the vehicle data sheet" }], warnings: [], unknown: true };
+  const blockers: CarCheck["blockers"] = [];
+  const warnings: CarCheck["warnings"] = [];
+  for (const p of car.parts) {
+    if (!p.required) continue;
+    if (!p.expiry) {
+      // A missing date on a seat bracket is a gap in the sheet, not a reason to stop the car; a missing
+      // date on the extinguisher, belts, nets, tank or seat is.
+      if (/extinguish|^fl\b|belt|net|ft3|tank|^seat$/i.test(p.part)) blockers.push({ part: partName(p.part), expiry: null, why: "no expiry date in the sheet" });
+      continue;
+    }
+    if (p.expiry < start) blockers.push({ part: partName(p.part), expiry: p.expiry, why: "expired" });
+    else if (p.expiry <= end) blockers.push({ part: partName(p.part), expiry: p.expiry, why: "expires during the event" });
+    else if (p.expiry <= addDaysYmd(end, 30)) warnings.push({ part: partName(p.part), expiry: p.expiry });
+  }
+  return { tab, ok: blockers.length === 0, blockers, warnings, unknown: false };
+}

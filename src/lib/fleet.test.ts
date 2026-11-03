@@ -59,3 +59,24 @@ describe("reading a car tab", () => {
     expect([empty.empty, carState(empty, today)]).toEqual([true, "missing"]);
   });
 });
+
+describe("is a car legal for an event", () => {
+  const car = parseCars([{ name: "R36", rows: [["Part", "Manufacturer", "Model", "Expiry Date"], ["FL- Hom. Nr. EX.:", "FEV", "", "2026-11-20"], ["Seatbelt", "Schroth", "", "2026.0"], ["Seat Bracket RH"], ["Racing Net I Door", "", "", "2027.0"]] }])[0];
+  it("a part that expires before the first day stops the car", async () => {
+    const { carCheck } = await import("./fleet");
+    const c = carCheck(car, "R36", "2026-11-26", "2026-11-29");
+    expect(c.ok).toBe(false);
+    expect(c.blockers).toEqual([{ part: "Fire extinguisher", expiry: "2026-11-20", why: "expired" }]);
+  });
+  it("in date for the event, but running out soon after, is a warning; a blank seat bracket date isn't a blocker", async () => {
+    const { carCheck } = await import("./fleet");
+    const c = carCheck(car, "R36", "2026-11-12", "2026-11-15");
+    expect(c.ok).toBe(true);
+    expect(c.warnings.map((w) => w.part)).toEqual(["Fire extinguisher"]);
+  });
+  it("expiring during the event also stops it; an unknown car can't be cleared", async () => {
+    const { carCheck } = await import("./fleet");
+    expect(carCheck(car, "R36", "2026-11-19", "2026-11-22").blockers[0].why).toBe("expires during the event");
+    expect(carCheck(undefined, "X1", "2026-11-19", "2026-11-22").ok).toBe(false);
+  });
+});

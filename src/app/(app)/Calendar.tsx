@@ -22,7 +22,7 @@ export default function Calendar({ timezone }: { timezone: string }) {
   const [title, setTitle] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const [layers, setLayers] = useState<Record<string, boolean>>({ ebm: true, google: true, expiry: true, done: true });
+  const [layers, setLayers] = useState<Record<string, boolean>>({ ebm: true, google: true, events: true, expiry: true, done: true });
   const refetch = () => ref.current?.getApi().refetchEvents();
 
   const call = useCallback(async (method: string, body: unknown) => {
@@ -142,7 +142,7 @@ export default function Calendar({ timezone }: { timezone: string }) {
         />
       </div>
       <div className="flex flex-wrap items-center gap-2 text-[15px]">
-        {([["ebm", "From email", "#FF741F"], ["google", "Your Google calendar", "#3b82f6"], ["expiry", "Car part expiry", "#dc2626"], ["done", "Ticked off", "#a3a3a3"]] as const).map(([k, label, color]) => (
+        {([["ebm", "From email", "#FF741F"], ["google", "Your Google calendar", "#3b82f6"], ["events", "Events", "#7c3aed"], ["expiry", "Car part expiry", "#dc2626"], ["done", "Ticked off", "#a3a3a3"]] as const).map(([k, label, color]) => (
           <button
             key={k}
             onClick={() => { setLayers((l) => ({ ...l, [k]: !l[k] })); setTimeout(refetch, 0); }}
@@ -235,9 +235,9 @@ function TheirEvent({ e, when, onClose }: { e: EventApi; when: string; onClose: 
         <h2 className="text-2xl font-bold">{e.title}</h2>
         <p className="text-neutral-600 text-lg">{when}{p.location ? ` · ${p.location}` : ""}</p>
       </div>
-      <Block label="What is this">One of your own events. EBM OS shows it so you see everything in one place, but doesn't change it. Edit it in Google Calendar.</Block>
+      <Block label="What is this">{p.layer === "events" ? "A race weekend or test from your Events page. Open it to see the cars, drivers and crew, and whether every car is legal." : "One of your own events. EBM OS shows it so you see everything in one place, but doesn't change it. Edit it in Google Calendar."}</Block>
       <div className="flex flex-wrap gap-3 pt-1">
-        {p.link && <a href={p.link} target="_blank" className="rounded-lg bg-neutral-900 text-white px-5 py-3 font-semibold">Open in Google Calendar</a>}
+        {p.link && <a href={p.link} target={p.layer === "events" ? undefined : "_blank"} className="rounded-lg bg-neutral-900 text-white px-5 py-3 font-semibold">{p.layer === "events" ? "Open the event" : "Open in Google Calendar"}</a>}
         <Btn plain onClick={onClose}>Close</Btn>
       </div>
     </div>

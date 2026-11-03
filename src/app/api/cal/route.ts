@@ -121,7 +121,21 @@ export async function GET(req: Request) {
       console.error("[cal] could not read his Google calendar:", (e as Error).message.slice(0, 200));
     }
   }
-  return Response.json([...ours, ...own]);
+  // Events (race weekends) as a purple band across their days.
+  const { listEvents } = await import("@/jobs/events");
+  const evs = (await listEvents({ fromDays: 60 }).catch(() => [])).filter((e) => e.endDate >= from.toISOString().slice(0, 10) && e.startDate <= to.toISOString().slice(0, 10));
+  const bands: CalEvent[] = evs.map((e) => ({
+    id: `e:${e.id}`,
+    title: `${e.blocked ? "⚠ " : ""}${e.name}${e.blocked ? `: ${e.blocked} car${e.blocked > 1 ? "s" : ""} can't race` : ""}`,
+    start: e.startDate,
+    end: nextDay(e.endDate),
+    allDay: true,
+    backgroundColor: e.blocked ? "#dc2626" : "#7c3aed",
+    borderColor: e.blocked ? "#dc2626" : "#7c3aed",
+    editable: false,
+    extendedProps: { mine: false, location: e.venue ?? "", link: "/events", layer: "events", tickKey: `item:ev-${e.id}`, done: ticked.has(`item:ev-${e.id}`) },
+  }));
+  return Response.json([...ours, ...own, ...bands]);
 }
 
 function nextDay(ymd: string) {

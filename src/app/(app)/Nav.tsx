@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-export type NavCounts = Partial<Record<"confirm" | "team" | "expiry" | "bills", { n: number; red: boolean }>>;
+export type NavCounts = Partial<Record<"confirm" | "team" | "expiry" | "events" | "bills", { n: number; red: boolean }>>;
 
 const NAV: { href: string; label: string; key?: keyof NavCounts }[] = [
   { href: "/calendar", label: "Calendar" },
@@ -11,6 +11,7 @@ const NAV: { href: string; label: string; key?: keyof NavCounts }[] = [
   { href: "/confirm", label: "To confirm", key: "confirm" },
   { href: "/team", label: "Team tasks", key: "team" },
   { href: "/expiry", label: "Expiry", key: "expiry" },
+  { href: "/events", label: "Events", key: "events" },
   { href: "/bills", label: "Bills", key: "bills" },
 ];
 
