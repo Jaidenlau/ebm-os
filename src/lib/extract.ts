@@ -159,7 +159,7 @@ export function verifyItem(it: Item, sources: Source[], sentAt: Date, now = new 
   if (!validZone(timezone)) {
     // We don't know which clock the time is on: keep the day (that is certain), show the written time in
     // the title, and mark it (check), rather than putting it in hours off.
-    timezone = env.timezone;
+    timezone = env.homeZone;
     confidence = Math.min(confidence, 79);
     if (start.includes("T")) title = `${title} (${start.slice(11, 16)} local time)`;
     start = start.slice(0, 10);

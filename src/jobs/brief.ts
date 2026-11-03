@@ -12,6 +12,7 @@ import { log } from "@/lib/activity";
 import { waitingSummary } from "./asks";
 import { openP1 } from "./triage";
 import { fleetStatus } from "./fleet";
+import { currentWhereabouts } from "./location";
 import { lc } from "@/lib/fleet";
 import { isAutomated } from "@/lib/triage";
 
@@ -29,6 +30,7 @@ export type Brief = {
   unreadable: string[];
   problems: string[];
   needsYou?: { why: string; from: string; due: string | null }[];
+  place?: string | null;
   fleet?: { expired: string[]; soon: string[] } | null;
   waitingOn?: { people: { name: string; count: number; oldestDays: number; overdue: number }[]; repliedToday: number } | null;
 };
@@ -146,6 +148,7 @@ export async function buildBrief(now = new Date()): Promise<Brief> {
     waitingOn,
     needsYou,
     fleet,
+    place: (await currentWhereabouts().catch(() => null))?.place ?? null,
   };
 }
 
@@ -202,7 +205,7 @@ export function waitingLines(b: Brief): string[] {
 }
 
 export function briefText(b: Brief): string {
-  return [`EBM brief, ${dfmt(b.date, env.timezone)}`, "", ...briefLines(b).flatMap((l) => [`${l.label}: ${l.text}`, ""]), "Open EBM OS: " + (process.env.APP_URL ?? "")].join("\n");
+  return [`EBM brief, ${dfmt(b.date, env.timezone)}${b.place ? ` (${b.place} time)` : ""}`, "", ...briefLines(b).flatMap((l) => [`${l.label}: ${l.text}`, ""]), "Open EBM OS: " + (process.env.APP_URL ?? "")].join("\n");
 }
 
 export function briefHtml(b: Brief): string {
@@ -236,7 +239,7 @@ export function briefHtml(b: Brief): string {
 
   return `<div style="font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;max-width:600px;margin:0 auto;padding:24px 20px;color:#1c1c1e">
 <p style="margin:0 0 6px;font-size:24px;font-weight:700">${dfmt(b.date, z)}</p>
-<p style="margin:0 0 18px;color:#6e6e73;font-size:15px">EBM OS morning brief</p>
+<p style="margin:0 0 18px;color:#6e6e73;font-size:15px">EBM OS morning brief${b.place ? `, times in ${esc(b.place)} time` : ""}</p>
 <table style="width:100%;border-collapse:collapse">${rows.join("")}</table>
 ${url ? `<p style="margin-top:28px"><a href="${url}" style="display:inline-block;background:#1c1c1e;color:#fff;padding:13px 22px;border-radius:10px;text-decoration:none;font-size:17px;font-weight:600">Open EBM OS</a></p>` : ""}
 </div>`;

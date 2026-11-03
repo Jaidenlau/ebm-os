@@ -96,6 +96,13 @@ export async function renewalOwnerAction(email: string) {
   revalidatePath("/", "layout");
 }
 
+export async function whereAction(zone: string) {
+  await requireSession();
+  const { setWhereaboutsManual } = await import("@/jobs/location");
+  await setWhereaboutsManual(zone);
+  revalidatePath("/", "layout");
+}
+
 // "Needs you": close, dismiss or reopen an email; draft a reply or a hand-over; put its deadline in the calendar.
 export async function needsAction(id: string, status: "done" | "dismissed" | "open") {
   await requireSession();

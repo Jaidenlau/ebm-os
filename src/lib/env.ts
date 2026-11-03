@@ -60,7 +60,12 @@ export const env = {
     return process.env.TRANSCRIBE_MODEL ?? this.aiModel;
   },
 
-  // Earl's timezone for the brief and date interpretation.
-  timezone: process.env.EBM_TIMEZONE ?? "Asia/Singapore",
+  // Where Earl is right now (worked out from his flights, see jobs/location.ts); his base until known.
+  // Everything he sees (calendar, "today", the 7am brief) follows it.
+  get timezone(): string {
+    return (globalThis as { __ebmZone?: string }).__ebmZone ?? this.homeZone;
+  },
+  // His base. Used where a fixed zone is safer (reading dates out of emails).
+  homeZone: process.env.EBM_TIMEZONE ?? "Asia/Singapore",
   principal: process.env.EBM_PRINCIPAL ?? "Earl Bamber",
 };

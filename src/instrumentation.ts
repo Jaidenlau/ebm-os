@@ -17,6 +17,9 @@ export async function register() {
   const { scanSent, markReplies } = await import("@/jobs/asks");
   const { triageNew, closeReplied } = await import("@/jobs/triage");
   const { syncFleet } = await import("@/jobs/fleet");
+  const { loadWhereabouts, updateWhereabouts } = await import("@/jobs/location");
+  const { getSetting, setSetting } = await import("@/lib/settings");
+  await loadWhereabouts().catch(() => null);
   const { runWatchdog } = await import("@/jobs/watchdog");
   const { sendBrief } = await import("@/jobs/brief");
   const { opsAlert } = await import("@/lib/alerts");
@@ -45,6 +48,7 @@ export async function register() {
 
   // Alerts run straight after reading, before the calendar, so a calendar problem can never hold up a bill.
   const mailCycle = async () => {
+    await step("where", () => updateWhereabouts()); // first, so "today" and his clock are right
     const r = await step("mail-read", () => ingest());
     const alerts = await step("bill-alerts", () => processNewInvoices());
     const hubdoc = await step("hubdoc", () => forwardBills());
@@ -59,7 +63,7 @@ export async function register() {
   new Cron("*/30 * * * *", { protect: true }, guard("xero", pollXero));
   new Cron("40 */3 * * *", { protect: true }, guard("fleet", syncFleet));
   new Cron("*/15 * * * *", { protect: true }, guard("watchdog", runWatchdog));
-  new Cron("15 3 * * *", { timezone: env.timezone, protect: true }, guard("catch-up", async () => {
+  new Cron("15 3 * * *", { timezone: env.homeZone, protect: true }, guard("catch-up", async () => {
     const r = await ingest({ windowQuery: "newer_than:3d" });
     const x = await reconcileWithXero();
     return { ingest: r, xero: x };
@@ -67,10 +71,20 @@ export async function register() {
 
   const to = process.env.BRIEF_TO;
   const from = process.env.BRIEF_FROM;
-  if (to && from) new Cron(process.env.BRIEF_CRON ?? "0 7 * * *", { timezone: env.timezone, protect: true }, guard("brief", () => sendBrief(to, from)));
+  // The brief goes out at 7am wherever he is: checked every hour against his current local time.
+  const briefHour = Number(process.env.BRIEF_HOUR ?? 7);
+  if (to && from)
+    new Cron("1 * * * *", { protect: true }, guard("brief", async () => {
+      const now = new Date();
+      const hour = Number(new Intl.DateTimeFormat("en-GB", { timeZone: env.timezone, hour: "2-digit", hourCycle: "h23" }).format(now));
+      const day = new Intl.DateTimeFormat("en-CA", { timeZone: env.timezone }).format(now);
+      if (hour !== briefHour || (await getSetting<string>("brief:lastDay")) === day) return null;
+      await setSetting("brief:lastDay", day);
+      return sendBrief(to, from);
+    }));
 
   // First cycle right away instead of waiting up to 5 minutes after a deploy.
   setTimeout(guard("mail", mailCycle), 20_000);
   setTimeout(guard("fleet", syncFleet), 60_000);
-  console.log(`[scheduler] mail every 5 min, Xero every 30 min, watchdog every 15 min, brief 07:00 ${env.timezone}${to ? ` to ${to}` : " (off)"}`);
+  console.log(`[scheduler] mail every 5 min, Xero every 30 min, watchdog every 15 min, brief ${briefHour}:00 his local time (now ${env.timezone})${to ? ` to ${to}` : " (off)"}`);
 }
