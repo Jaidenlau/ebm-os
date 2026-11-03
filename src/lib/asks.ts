@@ -7,7 +7,7 @@ import { norm, quoteFound, addDaysYmd, ymdInZone } from "./verify";
 // What Earl asked his team for, read from the emails he SENDS. Same rule as the rest of EBM OS:
 // every request must come with Earl's exact words, which are checked, so nothing is made up.
 
-export type Staff = { name: string; email: string };
+export type Staff = { name: string; email: string; phone?: string };
 
 export const STAFF_DOMAIN = "earlbambermotorsport.com";
 export const DEFAULT_STAFF: Staff[] = [
@@ -16,6 +16,7 @@ export const DEFAULT_STAFF: Staff[] = [
   { name: "Match", email: "matchcwc@gmail.com" },
   { name: "Bruce", email: "bruce@earlbambermotorsport.com" },
   { name: "Casey", email: "casey@earlbambermotorsport.com" },
+  { name: "Kyle", email: "kyle@earlbambermotorsport.com" },
 ];
 
 const ADDR = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;

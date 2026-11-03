@@ -131,7 +131,7 @@ function Sheet({ item, onClose }: { item: NeedItem; onClose: () => void }) {
                 if (a.kind === "reply") return <button key={i} disabled={!!busy} onClick={() => makeDraft(null)} className={cls}>{busy === "reply" ? "Writing…" : a.label}</button>;
                 if (a.kind === "delegate" && a.who) return <button key={i} disabled={!!busy} onClick={() => makeDraft(a.who)} className={cls}>{busy === `d:${a.who}` ? "Writing…" : a.label}</button>;
                 if (a.kind === "calendar" && item.hasDue) return <button key={i} disabled={!!busy} onClick={() => go("cal", async () => { const d = await needsCalendarAction(item.id); setNote(`Added to your calendar on ${d}.`); })} className={cls}>{a.label}</button>;
-                if (a.kind === "pay") return <Link key={i} href="/money" className={cls}>{a.label}</Link>;
+                if (a.kind === "pay") return <Link key={i} href="/bills" className={cls}>{a.label}</Link>;
                 if (a.kind === "read") return <a key={i} href={item.link} target="_blank" className={cls}>{a.label}</a>;
                 return null;
               })}

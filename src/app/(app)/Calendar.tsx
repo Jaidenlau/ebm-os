@@ -22,6 +22,7 @@ export default function Calendar({ timezone }: { timezone: string }) {
   const [title, setTitle] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [layers, setLayers] = useState<Record<string, boolean>>({ ebm: true, google: true, expiry: true, done: true });
   const refetch = () => ref.current?.getApi().refetchEvents();
 
   const call = useCallback(async (method: string, body: unknown) => {
@@ -84,11 +85,11 @@ export default function Calendar({ timezone }: { timezone: string }) {
         <FullCalendar
           ref={ref}
           plugins={[dayGridPlugin, timeGridPlugin, listPlugin, interactionPlugin]}
-          initialView="listWeek"
-          headerToolbar={{ left: "prev,next today", center: "title", right: "listWeek,timeGridWeek,dayGridMonth" }}
-          buttonText={{ today: "Today", month: "Month", week: "Week", list: "This week" }}
+          initialView="listUpcoming"
+          headerToolbar={{ left: "prev,next today", center: "title", right: "listUpcoming,timeGridWeek,dayGridMonth" }}
+          buttonText={{ today: "Today", month: "Month", week: "Week" }}
           views={{
-            listWeek: { listDayFormat: { weekday: "long", day: "numeric", month: "short" }, listDaySideFormat: false, noEventsContent: "Nothing this week" },
+            listUpcoming: { type: "list", duration: { days: 14 }, buttonText: "Next 2 weeks", listDayFormat: { weekday: "long", day: "numeric", month: "short" }, listDaySideFormat: false, noEventsContent: "Nothing in the next 2 weeks" },
             timeGridWeek: { slotMinTime: "06:00:00", slotMaxTime: "23:00:00", allDaySlot: true, dayHeaderFormat: { weekday: "short", day: "numeric" } },
             dayGridMonth: { dayMaxEvents: 2 },
           }}
@@ -107,9 +108,27 @@ export default function Calendar({ timezone }: { timezone: string }) {
           events={(info, ok, fail) =>
             fetch(`/api/cal?from=${info.start.toISOString()}&to=${info.end.toISOString()}`)
               .then((r) => r.json())
-              .then(ok)
+              .then((evs: { extendedProps?: { layer?: string; done?: boolean } }[]) => ok(evs.filter((e) => layers[e.extendedProps?.layer ?? "ebm"] !== false && (layers.done || !e.extendedProps?.done)) as never))
               .catch(fail)
           }
+          eventClassNames={(a) => (a.event.extendedProps.done ? ["ebm-done"] : [])}
+          eventContent={(a) => (
+            <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
+              <input
+                type="checkbox"
+                checked={!!a.event.extendedProps.done}
+                title={a.event.extendedProps.done ? "Untick" : "Tick off"}
+                onClick={(e) => e.stopPropagation()}
+                onChange={async (e) => {
+                  await fetch("/api/cal/tick", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key: a.event.extendedProps.tickKey, done: e.target.checked }) });
+                  refetch();
+                }}
+                className="h-3.5 w-3.5 shrink-0 accent-neutral-700 cursor-pointer"
+              />
+              {a.timeText && a.view.type !== "listUpcoming" && <span className="shrink-0">{a.timeText}</span>}
+              <span className={`truncate ${a.event.extendedProps.done ? "line-through opacity-60" : ""}`}>{a.event.title}</span>
+            </div>
+          )}
           eventDrop={moved}
           eventResize={moved}
           select={(s: DateSelectArg) => {
@@ -122,7 +141,19 @@ export default function Calendar({ timezone }: { timezone: string }) {
           }}
         />
       </div>
-      <p className="text-neutral-500">Orange: found in your email. Blue: your own Google events. Drag to move. Tap a day to add. Tap anything for the details.</p>
+      <div className="flex flex-wrap items-center gap-2 text-[15px]">
+        {([["ebm", "From email", "#FF741F"], ["google", "Your Google calendar", "#3b82f6"], ["expiry", "Car part expiry", "#dc2626"], ["done", "Ticked off", "#a3a3a3"]] as const).map(([k, label, color]) => (
+          <button
+            key={k}
+            onClick={() => { setLayers((l) => ({ ...l, [k]: !l[k] })); setTimeout(refetch, 0); }}
+            className={`flex items-center gap-2 rounded-full border px-3 py-1.5 ${layers[k] ? "bg-white border-neutral-300" : "bg-neutral-100 border-neutral-200 text-neutral-400 line-through"}`}
+          >
+            <span className="h-2.5 w-2.5 rounded-full" style={{ background: color }} />
+            {label}
+          </button>
+        ))}
+        <span className="text-neutral-500">Tap a colour to hide or show it. Tick the box when something is done.</span>
+      </div>
 
       {adding && (
         <Sheet onClose={() => setAdding(null)}>

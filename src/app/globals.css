@@ -28,3 +28,5 @@ body {
 .ebm-cal .fc .fc-timegrid-slot { height: 2.6rem; }
 .ebm-cal .fc .fc-timegrid-event { font-size: 0.9rem; }
 .ebm-cal .fc .fc-daygrid-more-link { font-weight: 600; color: #ff741f; }
+.ebm-cal .ebm-done { opacity: 0.55; }
+.ebm-cal .fc-list-event-title input[type=checkbox] { vertical-align: middle; }

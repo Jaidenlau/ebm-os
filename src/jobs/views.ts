@@ -55,7 +55,7 @@ export async function upcoming(days = 120): Promise<Upcoming[]> {
         ...urgencyOf(i.kind, effective, today),
       };
     })
-    .filter((i) => i.daysAway >= 0 || addDaysYmd(ymdInZone(i.startAt, i.timezone), 1) >= today);
+    .filter((i) => i.daysAway >= 0); // yesterday is gone; a multi-day item still running counts as today
 }
 
 export async function recentActivity(limit = 25) {

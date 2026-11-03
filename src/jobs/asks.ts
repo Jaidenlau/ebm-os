@@ -255,7 +255,7 @@ export async function waitingSummary(now = new Date()) {
   const db = await getDb();
   const staff = await staffList();
   const today = ymdInZone(now, env.timezone);
-  const rows = await db.select().from(schema.asks).where(eq(schema.asks.status, "waiting"));
+  const rows = (await db.select().from(schema.asks).where(eq(schema.asks.status, "waiting"))).filter((r) => r.source !== "expiry"); // car parts have their own brief line
   const byPerson = new Map<string, AskRow[]>();
   for (const r of rows) byPerson.set(r.person, [...(byPerson.get(r.person) ?? []), r]);
   const people = [...byPerson.entries()].map(([email, list]) => ({
@@ -270,3 +270,36 @@ export async function waitingSummary(now = new Date()) {
 }
 
 export { STAFF_DOMAIN };
+
+// Earl chased these (WhatsApp or email): counted, and only an answer after now closes them.
+export async function markChased(ids: string[]) {
+  if (!ids.length) return 0;
+  const db = await getDb();
+  const r = await db
+    .update(schema.asks)
+    .set({ status: "waiting", chaseCount: sql`${schema.asks.chaseCount} + 1`, lastChasedAt: new Date() })
+    .where(and(inArray(schema.asks.id, ids), inArray(schema.asks.status, ["waiting", "replied"])))
+    .returning({ id: schema.asks.id });
+  await log("earl", "ask.chase", { ids });
+  return r.length;
+}
+
+// A team member's WhatsApp number, so the chase opens straight in their chat.
+export async function setStaffPhone(email: string, name: string, phone: string) {
+  const list = [...(await staffList())];
+  const e = email.toLowerCase();
+  const clean = phone.replace(/[^\d+]/g, "");
+  const i = list.findIndex((s) => s.email.toLowerCase() === e);
+  if (i >= 0) list[i] = { ...list[i], phone: clean || undefined };
+  else list.push({ name, email: e, phone: clean || undefined });
+  await setSetting("staff", list);
+  await log("earl", "staff.phone", { email: e });
+}
+
+// Hand open tasks to someone else (e.g. a car part from Andrew to Ben).
+export async function reassign(ids: string[], email: string) {
+  if (!ids.length) return;
+  const db = await getDb();
+  await db.update(schema.asks).set({ person: email.toLowerCase(), people: [email.toLowerCase()] }).where(and(inArray(schema.asks.id, ids), inArray(schema.asks.status, ["waiting", "replied"])));
+  await log("earl", "ask.reassign", { ids, to: email });
+}

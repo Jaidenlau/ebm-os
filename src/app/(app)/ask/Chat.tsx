@@ -5,9 +5,9 @@ import { useEffect, useRef, useState } from "react";
 // Ask EBM OS anything about his calendar and bills. Type, or tap the mic and speak.
 type Msg = { role: "user" | "assistant"; content: string };
 
-const EXAMPLES = ["What's on this week?", "When do I fly to Milan?", "What bills are due in the next 7 days?", "Did the Porsche invoice arrive?"];
+const EXAMPLES = ["What's on this week?", "Which cars can't race?", "What does Andrew still owe me?", "Any big bills this week?"];
 
-export default function Chat() {
+export default function Chat({ compact = false }: { compact?: boolean }) {
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [q, setQ] = useState("");
   const [busy, setBusy] = useState(false);
@@ -78,11 +78,11 @@ export default function Chat() {
     );
 
   return (
-    <div className="flex flex-col h-[calc(100vh-9rem)] md:h-[calc(100vh-8rem)]">
+    <div className={compact ? "flex flex-col h-full" : "flex flex-col h-[calc(100vh-9rem)] md:h-[calc(100vh-8rem)]"}>
       <div className="flex-1 overflow-y-auto space-y-3 pb-4">
         {msgs.length === 0 && (
           <div className="text-neutral-500 space-y-3 pt-4">
-            <p>Ask about your calendar or your bills. For example:</p>
+            <p>Hi, I&apos;m Timmy. Ask me about your calendar, bills, team, cars or emails. For example:</p>
             <div className="flex flex-wrap gap-2">
               {EXAMPLES.map((e) => (
                 <button key={e} onClick={() => send(e)} className="rounded-full border border-neutral-300 px-4 py-2 hover:border-orange-500 hover:text-orange-600">
@@ -112,7 +112,7 @@ export default function Chat() {
             {listening ? "●" : "🎤"}
           </button>
         )}
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={listening ? "Listening…" : "Ask anything…"} className="flex-1 rounded-xl border border-neutral-300 px-4 py-3 text-lg bg-white" />
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={listening ? "Listening…" : "Ask anything…"} className={`flex-1 min-w-0 rounded-xl border border-neutral-300 px-4 py-3 bg-white ${compact ? "text-base" : "text-lg"}`} />
         <button type="submit" disabled={busy || !q.trim()} className="rounded-xl bg-orange-500 text-white px-5 py-3 font-semibold disabled:opacity-40">
           Ask
         </button>

@@ -113,3 +113,6 @@ export function partName(p: string): string {
   if (/racing net i middle/i.test(p)) return "Centre net";
   return p.replace(/\s+I\s+/g, " ").trim();
 }
+
+// "Fire extinguisher" -> "fire extinguisher", but "FT3 fuel tank" stays as it is.
+export const lc = (s: string) => s.replace(/^([A-Z])(?=[a-z])/, (c) => c.toLowerCase());

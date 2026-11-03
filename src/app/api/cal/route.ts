@@ -62,7 +62,8 @@ export async function GET(req: Request) {
     .select()
     .from(schema.scheduleItems)
     .where(and(inArray(schema.scheduleItems.status, SHOWN), gte(schema.scheduleItems.startAt, new Date(from.getTime() - 2 * 86_400_000)), lte(schema.scheduleItems.startAt, to)));
-  const ids = [...new Set(items.map((i) => i.emailId))].filter((x) => x && x !== "manual");
+  const ticked = new Set((await db.select({ key: schema.ticks.key }).from(schema.ticks)).map((t) => t.key));
+  const ids = [...new Set(items.map((i) => i.emailId))].filter((x) => x && x !== "manual" && x !== "fleet");
   const mails = ids.length ? await db.select().from(schema.emails).where(inArray(schema.emails.id, ids)) : [];
   const byId = new Map(mails.map((m) => [m.id, m]));
 
@@ -92,6 +93,9 @@ export async function GET(req: Request) {
         timezone: i.timezone,
         inOwnCalendar: i.status === "duplicate",
         manual: i.source === "manual",
+        layer: i.source === "fleet" ? "expiry" : "ebm",
+        tickKey: `item:${i.id}`,
+        done: ticked.has(`item:${i.id}`),
       },
     };
   });
@@ -111,7 +115,7 @@ export async function GET(req: Request) {
         backgroundColor: "#3b82f6",
         borderColor: "#3b82f6",
         editable: false,
-        extendedProps: { mine: false, location: e.location ?? "", link: e.htmlLink },
+        extendedProps: { mine: false, location: e.location ?? "", link: e.htmlLink, layer: "google", tickKey: `gcal:${e.id}`, done: ticked.has(`gcal:${e.id}`) },
       }));
     } catch (e) {
       console.error("[cal] could not read his Google calendar:", (e as Error).message.slice(0, 200));

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { askAction, askManyAction, addAskAction } from "../actions";
+import { askAction, askManyAction, addAskAction, chaseAction, staffPhoneAction } from "../actions";
 
 export type Tone = "red" | "amber" | "green" | "none" | "grey";
 export type AskItem = {
@@ -20,11 +20,12 @@ export type AskItem = {
   replyLink: string | null;
   also: string[];
   manual: boolean;
+  part?: boolean;
 };
 export type Row =
   | { key: string; kind: "one"; item: AskItem }
   | { key: string; kind: "group"; subject: string; items: AskItem[]; tone: Tone; line: string; emailLink: string | null };
-export type PersonBlock = { name: string; email: string; waiting: number; overdue: number; answered: number; rows: Row[] };
+export type PersonBlock = { name: string; email: string; phone: string | null; waiting: number; overdue: number; answered: number; rows: Row[]; chase: { ids: string[]; text: string; whatsapp: string; email: string } | null };
 type Op = "done" | "drop" | "reopen" | "still_waiting";
 
 const DOT: Record<Tone, string> = { red: "bg-red-600", amber: "bg-amber-400", green: "bg-green-500", grey: "bg-neutral-300", none: "bg-neutral-200" };
@@ -68,13 +69,17 @@ export default function Waiting({ people, done, staff }: { people: PersonBlock[]
 
       {people.map((p) => (
         <section key={p.email} id={p.email} className="scroll-mt-4">
-          <h2 className="text-lg font-semibold mb-2">
-            {p.name}{" "}
-            <span className="text-neutral-500 font-normal">
-              {p.waiting ? `${p.waiting} with no answer` : "all answered"}
-              {p.answered ? `, ${p.answered} answered` : ""}
-            </span>
-          </h2>
+          <div className="flex flex-wrap items-center gap-2 mb-2">
+            <h2 className="text-lg font-semibold mr-auto">
+              {p.name}{" "}
+              <span className="text-neutral-500 font-normal">
+                {p.waiting ? `${p.waiting} open` : "all answered"}
+                {p.overdue ? <span className="text-red-600">, {p.overdue} late</span> : null}
+                {p.answered ? `, ${p.answered} answered` : ""}
+              </span>
+            </h2>
+            {p.chase && <ChaseButtons p={p} />}
+          </div>
           <ul className="rounded-xl bg-white border border-neutral-200 divide-y divide-neutral-100">
             {p.rows.map((r) =>
               r.kind === "one" ? (
@@ -96,7 +101,7 @@ export default function Waiting({ people, done, staff }: { people: PersonBlock[]
                   <button onClick={() => setGroup(r)} className="w-full text-left flex items-center gap-3 px-4 py-3 hover:bg-neutral-50">
                     <span className={`h-3 w-3 rounded-full shrink-0 ${DOT[r.tone]}`} />
                     <div className="min-w-0 flex-1">
-                      <div className="font-medium truncate">“{r.subject}”</div>
+                      <div className="font-medium truncate">{r.key === "expiry" ? r.subject : `“${r.subject}”`}</div>
                       <div className={`text-[15px] truncate ${r.tone === "red" ? "text-red-700" : "text-neutral-500"}`}>{r.line}</div>
                     </div>
                     <span className="text-neutral-300 text-xl">›</span>
@@ -158,8 +163,8 @@ export default function Waiting({ people, done, staff }: { people: PersonBlock[]
       {group && (
         <Sheet onClose={() => setGroup(null)}>
           <div>
-            <div className="text-sm font-semibold uppercase tracking-wide text-orange-600">{group.items.length} things in one email</div>
-            <h2 className="text-2xl font-bold">“{group.subject}”</h2>
+            <div className="text-sm font-semibold uppercase tracking-wide text-orange-600">{group.key === "expiry" ? `${group.items.length} parts · from the vehicle data sheet` : `${group.items.length} things in one email`}</div>
+            <h2 className="text-2xl font-bold">{group.key === "expiry" ? group.subject : `“${group.subject}”`}</h2>
             <p className="text-neutral-600 text-lg">{group.line}</p>
           </div>
           <ul className="rounded-lg border border-neutral-200 divide-y divide-neutral-100">
@@ -189,6 +194,33 @@ export default function Waiting({ people, done, staff }: { people: PersonBlock[]
       )}
 
       {adding && <AddSheet staff={staff} onClose={() => setAdding(false)} />}
+    </>
+  );
+}
+
+function ChaseButtons({ p }: { p: PersonBlock }) {
+  const [preview, setPreview] = useState(false);
+  const [phone, setPhone] = useState("");
+  const [saving, setSaving] = useState(false);
+  const c = p.chase!;
+  const mark = () => { chaseAction(c.ids).catch(() => {}); };
+  return (
+    <>
+      <a href={c.whatsapp} target="_blank" onClick={mark} className="rounded-lg bg-green-600 text-white px-4 py-2 font-semibold text-[15px]">Chase {p.name} on WhatsApp</a>
+      <a href={c.email} target="_blank" onClick={mark} className="rounded-lg border border-neutral-300 bg-white px-3 py-2 font-semibold text-[15px]">Email</a>
+      <button onClick={() => setPreview((v) => !v)} className="text-neutral-500 text-[15px] px-1">{preview ? "Hide" : "See message"}</button>
+      {preview && (
+        <div className="basis-full rounded-lg bg-white border border-neutral-200 px-4 py-3 space-y-3">
+          <pre className="whitespace-pre-wrap font-sans text-[15px] text-neutral-700">{c.text}</pre>
+          {!p.phone && (
+            <div className="flex flex-wrap items-center gap-2 text-[15px]">
+              <span className="text-neutral-500">Add {p.name}&apos;s WhatsApp number so the message opens straight in their chat:</span>
+              <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+65 9123 4567" className="rounded-lg border border-neutral-300 px-3 py-1.5 w-44" />
+              <button disabled={saving || phone.replace(/\D/g, "").length < 7} onClick={async () => { setSaving(true); try { await staffPhoneAction(p.email, p.name, phone); } finally { setSaving(false); } }} className="rounded-lg border border-neutral-300 px-3 py-1.5 font-semibold disabled:opacity-40">Save</button>
+            </div>
+          )}
+        </div>
+      )}
     </>
   );
 }

@@ -31,7 +31,9 @@ export type BillRow = {
 
 const DOT = { red: "bg-red-600", amber: "bg-amber-400", grey: "bg-neutral-300", none: "bg-transparent" };
 
-export default function Bills({ open, done }: { open: BillRow[]; done: BillRow[] }) {
+export type BillSection = { title: string; note?: string; rows: BillRow[]; muted?: boolean };
+
+export default function Bills({ sections }: { sections: BillSection[] }) {
   const [sel, setSel] = useState<BillRow | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -75,17 +77,14 @@ export default function Bills({ open, done }: { open: BillRow[]; done: BillRow[]
 
   return (
     <>
-      {open.length > 0 && (
-        <section>
-          <h2 className="text-lg font-semibold text-neutral-500 mb-2">To deal with</h2>
-          <ul className="rounded-xl bg-white border border-neutral-200 divide-y divide-neutral-100">{open.map((b) => <Row key={b.id} b={b} />)}</ul>
-        </section>
-      )}
-      {done.length > 0 && (
-        <section>
-          <h2 className="text-lg font-semibold text-neutral-500 mb-2">Done</h2>
-          <ul className="rounded-xl bg-white border border-neutral-200 divide-y divide-neutral-100">{done.map((b) => <Row key={b.id} b={b} />)}</ul>
-        </section>
+      {sections.map((sec) =>
+        sec.rows.length ? (
+          <section key={sec.title}>
+            <h2 className={`text-lg font-semibold mb-1 ${sec.muted ? "text-neutral-500" : ""}`}>{sec.title} <span className="text-neutral-500 font-normal">{sec.rows.length}</span></h2>
+            {sec.note && <p className="text-neutral-500 text-[15px] mb-2">{sec.note}</p>}
+            <ul className="rounded-xl bg-white border border-neutral-200 divide-y divide-neutral-100">{sec.rows.map((b) => <Row key={b.id} b={b} />)}</ul>
+          </section>
+        ) : null,
       )}
 
       {sel && (

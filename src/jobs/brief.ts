@@ -12,6 +12,7 @@ import { log } from "@/lib/activity";
 import { waitingSummary } from "./asks";
 import { openP1 } from "./triage";
 import { fleetStatus } from "./fleet";
+import { lc } from "@/lib/fleet";
 import { isAutomated } from "@/lib/triage";
 
 // The morning brief. Plain sentences, big type, nothing to click through unless he wants to.
@@ -122,7 +123,7 @@ export async function buildBrief(now = new Date()): Promise<Brief> {
       if (!f) return null;
       const byCar = (list: typeof f.issues, withDate: boolean) => {
         const m = new Map<string, string[]>();
-        for (const i of list) m.set(i.car, [...(m.get(i.car) ?? []), `${i.part.toLowerCase()}${withDate ? ` ${shortYmd(i.expiry!)}` : ""}`]);
+        for (const i of list) m.set(i.car, [...(m.get(i.car) ?? []), `${lc(i.part)}${withDate ? ` ${shortYmd(i.expiry!)}` : ""}`]);
         return [...m].map(([car, parts]) => `${car} (${parts.join(", ")})`);
       };
       return { expired: byCar(f.issues.filter((i) => i.state === "expired"), false), soon: byCar(f.issues.filter((i) => i.state !== "expired"), true) };

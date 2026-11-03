@@ -127,6 +127,8 @@ export const invoices = pgTable(
   (t) => [uniqueIndex("invoices_fp_idx").on(t.fingerprint), index("invoices_received_idx").on(t.receivedAt)],
 );
 
+export type AskMeta = { kind: "expiry"; tab: string; part: string; expiry: string } | { kind: "gaps"; sheetId: string };
+
 // What Earl asked his team for, and whether they came back to him.
 // status: waiting (no answer yet) | replied (one of them answered in the thread) | done | dropped (not a real request)
 export const asks = pgTable(
@@ -153,6 +155,8 @@ export const asks = pgTable(
     lastChasedAt: timestamp("last_chased_at", { withTimezone: true }),
     closedAt: timestamp("closed_at", { withTimezone: true }),
     fingerprint: text("fingerprint").notNull(),
+    // For tasks not from email: { kind: "expiry", tab, part, expiry } or { kind: "gaps" }
+    meta: jsonb("meta").$type<AskMeta | null>(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => [uniqueIndex("asks_fp_idx").on(t.fingerprint), index("asks_status_idx").on(t.status), index("asks_thread_idx").on(t.threadId)],
@@ -200,6 +204,12 @@ export const emailTriage = pgTable(
   },
   (t) => [index("email_triage_status_idx").on(t.status, t.priority), index("email_triage_thread_idx").on(t.threadId)],
 );
+
+// Things Earl ticked off ("calendar:<id>", "gcal:<eventId>", "feed:<key>").
+export const ticks = pgTable("ticks", {
+  key: text("key").primaryKey(),
+  at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
+});
 
 // Small key/value store: watermarks, heartbeats, locks, calendar ids.
 export const settings = pgTable("settings", {
