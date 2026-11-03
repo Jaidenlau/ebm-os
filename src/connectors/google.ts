@@ -392,3 +392,22 @@ export async function createTask(connectionId: string, listId: string, task: { t
     body: JSON.stringify(task),
   });
 }
+
+// ---------- Drive (read only) ----------
+
+export type DriveFile = { id: string; name: string; mimeType: string; modifiedTime: string; lastModifyingUser?: { displayName?: string; emailAddress?: string } };
+
+export async function driveFile(connectionId: string, fileId: string): Promise<DriveFile> {
+  return g<DriveFile>(connectionId, `https://www.googleapis.com/drive/v3/files/${fileId}?fields=id,name,mimeType,modifiedTime,lastModifyingUser(displayName,emailAddress)&supportsAllDrives=true`);
+}
+
+// A Google Sheet as .xlsx (every tab), or any other file as it is.
+export async function driveDownload(connectionId: string, file: Pick<DriveFile, "id" | "mimeType">): Promise<Buffer> {
+  const url =
+    file.mimeType === "application/vnd.google-apps.spreadsheet"
+      ? `https://www.googleapis.com/drive/v3/files/${file.id}/export?mimeType=${encodeURIComponent("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}`
+      : `https://www.googleapis.com/drive/v3/files/${file.id}?alt=media&supportsAllDrives=true`;
+  const r = await fetchRetry(url, { headers: { authorization: `Bearer ${await accessToken(connectionId)}` } }, "drive download");
+  if (!r.ok) throw new Error(`Google ${r.status} drive download: ${(await r.text()).slice(0, 200)}`);
+  return Buffer.from(await r.arrayBuffer());
+}

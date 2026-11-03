@@ -16,6 +16,7 @@ export async function register() {
   const { forwardBills } = await import("@/jobs/hubdoc");
   const { scanSent, markReplies } = await import("@/jobs/asks");
   const { triageNew, closeReplied } = await import("@/jobs/triage");
+  const { syncFleet } = await import("@/jobs/fleet");
   const { runWatchdog } = await import("@/jobs/watchdog");
   const { sendBrief } = await import("@/jobs/brief");
   const { opsAlert } = await import("@/lib/alerts");
@@ -56,6 +57,7 @@ export async function register() {
 
   new Cron("*/5 * * * *", { protect: true }, guard("mail", mailCycle));
   new Cron("*/30 * * * *", { protect: true }, guard("xero", pollXero));
+  new Cron("40 */3 * * *", { protect: true }, guard("fleet", syncFleet));
   new Cron("*/15 * * * *", { protect: true }, guard("watchdog", runWatchdog));
   new Cron("15 3 * * *", { timezone: env.timezone, protect: true }, guard("catch-up", async () => {
     const r = await ingest({ windowQuery: "newer_than:3d" });
@@ -69,5 +71,6 @@ export async function register() {
 
   // First cycle right away instead of waiting up to 5 minutes after a deploy.
   setTimeout(guard("mail", mailCycle), 20_000);
+  setTimeout(guard("fleet", syncFleet), 60_000);
   console.log(`[scheduler] mail every 5 min, Xero every 30 min, watchdog every 15 min, brief 07:00 ${env.timezone}${to ? ` to ${to}` : " (off)"}`);
 }

@@ -183,6 +183,13 @@ export async function POST(req: Request) {
         const rows = await db.select().from(schema.emailTriage).where(body.priority ? eq(schema.emailTriage.priority, String(body.priority)) : undefined).orderBy(schema.emailTriage.receivedAt).limit(Number(body.limit ?? 300));
         return Response.json(rows.map((r) => ({ p: r.priority, me: r.needsYou, status: r.status, why: r.why, from: r.from.slice(0, 50), subject: r.subject.slice(0, 60), due: r.dueDate, actions: r.actions.map((a) => a.label + (a.who ? ` [${a.who}]` : "")), src: r.source, at: r.receivedAt })));
       }
+      case "fleet": {
+        const { syncFleet, fleetStatus } = await import("@/jobs/fleet");
+        if (body.sheet) await setSetting("fleet:sheet", String(body.sheet));
+        const r = await syncFleet();
+        const f = await fleetStatus();
+        return Response.json({ ok: true, r, issues: f?.issues, problems: f?.problems });
+      }
       case "requeue-failed": {
         // Give emails that failed 3 times a fresh set of tries (e.g. after fixing whatever broke them).
         const r = await db.update(schema.emails).set({ status: "retry", attempts: 0 }).where(eq(schema.emails.status, "failed")).returning({ id: schema.emails.id });

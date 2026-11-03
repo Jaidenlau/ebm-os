@@ -11,6 +11,7 @@ import { checkHealth } from "./watchdog";
 import { log } from "@/lib/activity";
 import { waitingSummary } from "./asks";
 import { openP1 } from "./triage";
+import { fleetStatus } from "./fleet";
 
 // The morning brief. Plain sentences, big type, nothing to click through unless he wants to.
 
@@ -26,6 +27,7 @@ export type Brief = {
   unreadable: string[];
   problems: string[];
   needsYou?: { why: string; from: string; due: string | null }[];
+  fleet?: { expired: string[]; soon: string[] } | null;
   waitingOn?: { people: { name: string; count: number; oldestDays: number; overdue: number }[]; repliedToday: number } | null;
 };
 
@@ -113,6 +115,9 @@ export async function buildBrief(now = new Date()): Promise<Brief> {
   }
 
   const needsYou = await openP1().then((r) => r.map((x) => ({ why: x.why, from: x.from.replace(/<.*>/, "").replace(/"/g, "").trim(), due: x.dueDate }))).catch(() => []);
+  const fleet = await fleetStatus(now)
+    .then((f) => (f ? { expired: f.issues.filter((i) => i.state === "expired").map((i) => `${i.car} ${i.part.toLowerCase()}`), soon: f.issues.filter((i) => i.state !== "expired").map((i) => `${i.car} ${i.part.toLowerCase()} (${shortYmd(i.expiry!)})`) } : null))
+    .catch(() => null);
   const waitingOn = await waitingSummary(now).catch((e) => { problems.push(`Waiting-on list could not be read: ${(e as Error).message.slice(0, 100)}`); return null; });
 
   const health = await checkHealth().catch((e) => ({ problems: [`Health check failed: ${(e as Error).message}`] }));
@@ -129,6 +134,7 @@ export async function buildBrief(now = new Date()): Promise<Brief> {
     problems: [...problems, ...health.problems],
     waitingOn,
     needsYou,
+    fleet,
   };
 }
 
@@ -156,6 +162,8 @@ export function briefLines(b: Brief) {
     money.push(`${c.company}: ${parts.join(". ")}.`);
   }
   if (money.length) out.push({ label: "Money", text: money.join(" ") });
+  const fl = fleetLines(b);
+  if (fl.length) out.push({ label: "Fleet", text: fl.join(". ") + "." });
   const w = waitingLines(b);
   if (w.length) out.push({ label: "Waiting on", text: w.join(". ") + "." });
   if (b.unreadable.length) out.push({ label: "Couldn't read", text: b.unreadable.join(". ") + ". Worth opening these yourself." });
@@ -163,6 +171,15 @@ export function briefLines(b: Brief) {
   return out;
 }
 const money2 = money;
+
+export function fleetLines(b: Brief): string[] {
+  const f = b.fleet;
+  if (!f) return [];
+  const out: string[] = [];
+  if (f.expired.length) out.push(`Expired, car can't race: ${f.expired.slice(0, 6).join(", ")}${f.expired.length > 6 ? ` and ${f.expired.length - 6} more` : ""}`);
+  if (f.soon.length) out.push(`Expiring within 60 days: ${f.soon.slice(0, 5).join(", ")}${f.soon.length > 5 ? ` and ${f.soon.length - 5} more` : ""}`);
+  return out;
+}
 
 // "Andrew: 3 with no answer, oldest 5 days, 1 late"
 export function waitingLines(b: Brief): string[] {
@@ -199,6 +216,8 @@ export function briefHtml(b: Brief): string {
   }
   if (money.length) rows.push(row(b.newBills.length ? "New bills" : "Money", list(money)));
   if (b.added.count) rows.push(row("Added", esc(`${b.added.count} new date${b.added.count > 1 ? "s" : ""} in your calendar, e.g. ${b.added.examples.slice(0, 2).join(", ")}`)));
+  const fll = fleetLines(b);
+  if (fll.length) rows.push(row("Fleet", list(fll)));
   const wl = waitingLines(b);
   if (wl.length) rows.push(row("Waiting on", list(wl)));
   if (b.unreadable.length) rows.push(row("Check", list(b.unreadable.slice(0, 3))));
